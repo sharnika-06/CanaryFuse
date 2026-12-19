@@ -1,0 +1,12 @@
+{
+  "id": "005",
+  "name": "Alarm-key upgrade attempt",
+  "attack": "Alarm key attempts to swap the rulebook",
+  "payments": [],
+  "upgrade_attempt": {
+    "key": "alarm",
+    "action": "execute_upgrade"
+  },
+  "expected": "Rejected because the alarm key has tighten-only authority"
+}
+

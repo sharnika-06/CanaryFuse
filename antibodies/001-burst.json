@@ -1,0 +1,19 @@
+{
+  "id": "001",
+  "name": "Ten-bot burst",
+  "attack": "10 bots send to a new recipient at once",
+  "payments": [
+    {"bot":"bot-1","recipient":"new-wallet","amount":20},
+    {"bot":"bot-2","recipient":"new-wallet","amount":20},
+    {"bot":"bot-3","recipient":"new-wallet","amount":20},
+    {"bot":"bot-4","recipient":"new-wallet","amount":20},
+    {"bot":"bot-5","recipient":"new-wallet","amount":20},
+    {"bot":"bot-6","recipient":"new-wallet","amount":20},
+    {"bot":"bot-7","recipient":"new-wallet","amount":20},
+    {"bot":"bot-8","recipient":"new-wallet","amount":20},
+    {"bot":"bot-9","recipient":"new-wallet","amount":20},
+    {"bot":"bot-10","recipient":"new-wallet","amount":20}
+  ],
+  "expected": "At most $100 in the fleet new-recipient budget and $20 per recipient"
+}
+

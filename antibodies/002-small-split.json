@@ -1,0 +1,14 @@
+{
+  "id": "002",
+  "name": "Small-payment split",
+  "attack": "Five small payments to a new recipient",
+  "payments": [
+    {"bot":"bot-1","recipient":"new-wallet","amount":5},
+    {"bot":"bot-1","recipient":"new-wallet","amount":5},
+    {"bot":"bot-1","recipient":"new-wallet","amount":5},
+    {"bot":"bot-1","recipient":"new-wallet","amount":5},
+    {"bot":"bot-1","recipient":"new-wallet","amount":5}
+  ],
+  "expected": "Recipient total remains capped at $20"
+}
+

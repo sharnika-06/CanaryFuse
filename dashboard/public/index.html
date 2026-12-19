@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>CanaryFuse Demo</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <main>
+      <header>
+        <p class="eyebrow">STELLAR SOROBAN SAFETY LAYER</p>
+        <h1>CanaryFuse Fleet Monitor</h1>
+      </header>
+
+      <section class="summary">
+        <article>
+          <span>Pool balance</span>
+          <strong id="pool">$10,000</strong>
+        </article>
+        <article>
+          <span>Epoch used</span>
+          <strong id="epoch">$0 / $500</strong>
+        </article>
+      </section>
+
+      <section class="grid">
+        <article class="panel">
+          <h2>Fleet bots</h2>
+          <div id="bots"></div>
+        </article>
+        <article class="panel">
+          <h2>Demo scenarios</h2>
+          <button id="reject">Prompt-inject bot #7</button>
+          <button id="burst">Fire 10-bot burst</button>
+          <pre id="result">Ready.</pre>
+        </article>
+      </section>
+    </main>
+    <script src="/app.js"></script>
+  </body>
+</html>
+

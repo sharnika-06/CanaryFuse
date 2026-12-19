@@ -1,0 +1,11 @@
+{
+  "schema": "canaryfuse-antibody-manifest/v1",
+  "vectors": [
+    "001-burst.json",
+    "002-small-split.json",
+    "003-many-fresh-recipients.json",
+    "004-over-bot-cap.json",
+    "005-alarm-upgrade.json"
+  ]
+}
+

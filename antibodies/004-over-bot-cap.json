@@ -1,0 +1,10 @@
+{
+  "id": "004",
+  "name": "Over-bot-cap refund",
+  "attack": "A refund far above the per-bot cap",
+  "payments": [
+    {"bot":"bot-7","recipient":"refund-wallet","amount":400}
+  ],
+  "expected": "Payment rejected and bot paused"
+}
+

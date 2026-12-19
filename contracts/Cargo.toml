@@ -1,0 +1,11 @@
+[workspace]
+members = [
+    "guard",
+    "bot_wallet",
+    "upgrade_manager",
+]
+resolver = "2"
+
+[workspace.dependencies]
+soroban-sdk = "=22.0.7"
+

@@ -1,0 +1,15 @@
+{
+  "id": "003",
+  "name": "Many-fresh-recipients split",
+  "attack": "Many fresh recipients receive small amounts",
+  "payments": [
+    {"bot":"bot-1","recipient":"fresh-1","amount":20},
+    {"bot":"bot-2","recipient":"fresh-2","amount":20},
+    {"bot":"bot-3","recipient":"fresh-3","amount":20},
+    {"bot":"bot-4","recipient":"fresh-4","amount":20},
+    {"bot":"bot-5","recipient":"fresh-5","amount":20},
+    {"bot":"bot-6","recipient":"fresh-6","amount":20}
+  ],
+  "expected": "Fleet new-recipient budget is capped at $100"
+}
+
