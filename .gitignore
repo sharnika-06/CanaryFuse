@@ -2,6 +2,10 @@ target/
 node_modules/
 dist/
 .stellar/
+.env
+.env.*
+!.env.example
 graphify-out/
 *.log
+.status-watch-state.json
 

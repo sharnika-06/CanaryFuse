@@ -9,6 +9,17 @@
     {"bot":"bot-1","recipient":"new-wallet","amount":5},
     {"bot":"bot-1","recipient":"new-wallet","amount":5}
   ],
-  "expected": "Recipient total remains capped at $20"
+  "expected": "Recipient total remains capped at $20",
+  "expected_results": [
+    "allowed",
+    "allowed",
+    "allowed",
+    "allowed",
+    "recipient_limit_exceeded"
+  ],
+  "expected_state": {
+    "epoch_used": 20,
+    "new_recipient_used": 20
+  }
 }
 

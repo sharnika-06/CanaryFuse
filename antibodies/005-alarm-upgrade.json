@@ -5,7 +5,10 @@
   "payments": [],
   "upgrade_attempt": {
     "key": "alarm",
-    "action": "execute_upgrade"
+    "action": "execute_upgrade",
+    "method": "execute",
+    "timelock_ledgers": 1,
+    "expected_result": "rejected"
   },
   "expected": "Rejected because the alarm key has tighten-only authority"
 }

@@ -23,7 +23,7 @@ Everything in CanaryFuse follows from this one rule.
 ## How it works
 
 ### 1. Shared on-chain budget (the main defense)
-All bot wallets spend through one **Guard contract**. It keeps a per-epoch fleet budget and a per-bot cap. Every payment is checked and recorded inside the transaction, so there is no race against an off-chain reaction. When the counter is exhausted, the next payment is declined.
+Bot-wallet spending requests go through one **Guard contract** before a configured SEP-41 token transfer. The Guard keeps a per-epoch fleet budget and a per-bot cap. Every request is checked and recorded inside the transaction, so there is no race against an off-chain reaction. When the counter is exhausted, the next request is declined. A per-bot cap breach records an expiring pause and returns an explicit denial decision; the wallet returns that denial without transferring tokens. The owner must authorize the wallet entry point, while the wallet itself authorizes only the exact Guard check and subsequent token transfer. See [docs/AUTH_FLOW.md](docs/AUTH_FLOW.md).
 
 ### 2. Tighten-only alarm key
 The security monitor holds a cheap, limited key. It can:
@@ -31,7 +31,7 @@ The security monitor holds a cheap, limited key. It can:
 - lower limits
 - block new recipients
 
-It **cannot** upgrade code, raise limits, or move funds. Every tightening **expires automatically** (default 30 minutes) with a cooldown, so a stolen key can cause only a short outage, never theft or permanent ransom. Only the owner path can lift a restriction early.
+It **cannot** upgrade code, raise limits, or move funds. Alarm pauses expire automatically and are capped at 360 ledgers (about 30 minutes at five seconds per ledger). Each alarm tightening starts a global cooldown of twice its duration; an owner may lift a restriction early, but cannot bypass that cooldown. This limits how long a stolen key can disrupt spending.
 
 ### 3. New-recipient warm-up
 - A first-seen recipient can receive at most a small total (default **$20**) until N ledgers have passed.
@@ -49,10 +49,13 @@ A new rulebook goes live only after:
 3. **Timelock:** a waiting period lets people inspect the upgrade.
 
 ### 6. Antibodies
-Every attack we block (a burst, split payments, a fake refund) is saved as a **signed, replayable test vector**. Hashes are stored on-chain, vectors live in this repo. The test suite grows with each incident.
+The repository stores replayable JSON vectors for known attacks. The current vectors
+are not cryptographically signed, and their hashes are not stored on-chain; signing,
+attestation, and an on-chain registry remain future work.
 
 ### 7. Rollback to last-known-good only
-The rollback key can only point to the `last_known_good` version, which is re-attested after each new antibody. This closes the downgrade attack where a thief rolls back to a vulnerable version.
+The rollback key can only point to the `last_known_good` version. Re-attestation
+after adding antibodies and downgrade protection are not implemented yet.
 
 ---
 
@@ -87,10 +90,12 @@ Settings: fleet budget **$500/round**, per-bot cap **$50/payment**, new-recipien
         +-------------+-------------+
         |             |             |
    Bot wallet 1  Bot wallet 2 ... Bot wallet N
-   (custom account, __check_auth calls Guard)
+   (owner-gated send_payment -> Guard -> SEP-41 token transfer;
+    __check_auth rejects direct wallet-account authorization)
 
-   Upgrade Manager: propose -> antibody check -> shadow -> timelock -> execute
-                    rollback -> last_known_good only
+   Upgrade Manager: propose -> antibody/shadow gates -> timelock
+                    -> target.upgrade(hash) -> target updates its own Wasm
+                    rollback -> target.upgrade(last_known_good) only
 ```
 
 ### Contracts
@@ -98,17 +103,34 @@ Settings: fleet budget **$500/round**, per-bot cap **$50/payment**, new-recipien
 | Contract | Responsibility |
 |---|---|
 | `guard` | Budgets, caps, recipient warm-up, pause levels with expiry, role checks |
-| `bot_wallet` | Custom account; `__check_auth` calls the guard before authorizing a payment |
-| `upgrade_manager` | Propose / timelock / execute upgrades, `last_known_good` pointer, rollback |
+| `bot_wallet` | Owner-gated payment entry; authorizes the exact Guard check and configured SEP-41 transfer |
+| `upgrade_manager` | Gates and timelocks target upgrades, authorizes the target's upgrade entry point, retains the prior known-good hash, and rolls back only to that hash |
 
 ### Guard interface (sketch)
 
 ```rust
-check_and_record(bot: Address, recipient: Address, amount: i128)
-tighten(level: PauseLevel, scope: Scope)    // alarm key only, auto-expires
-loosen(...)                                  // owner only
+check_and_record(bot: Address, recipient: Address, amount: i128) -> Result<bool, Error>
+// false means the bot-cap breach was recorded and the payment must be rejected
+send_payment(recipient: Address, amount: i128) -> Result<bool, Error>
+// transfers the configured token only after Guard returns true
+tighten(duration_ledgers)                    // alarm key; fleet pause
+tighten_bot(bot, duration_ledgers)           // alarm key; bot pause
+block_new_recipients(duration_ledgers)       // alarm key; auto-expires
+loosen(), loosen_bot(bot)                    // owner only
+allow_new_recipients()                       // owner only
 set_limits(...)                              // owner only, within hard bounds
 ```
+
+The Guard requires `warmup_ledgers > 0` and caps `epoch_ledgers` at 10,000. It publishes contract events for payment decisions, pauses, loosenings, and limit changes. Soroban rolls back events from failed invocations; the explicit `false` bot-cap decision is a successful invocation and its pause and events persist.
+
+The wallet is initialized once with its owner, Guard, and SEP-41 token contract addresses. `send_payment` requires owner authorization, performs the Guard check, and transfers the configured token only when Guard allows it. Its custom-account `__check_auth` rejects externally signed wallet-account actions; internal Guard and token authorization is granted only for the exact subcalls made by `send_payment`. See [docs/AUTH_FLOW.md](docs/AUTH_FLOW.md) for the call sequence and limits.
+
+The Upgrade Manager stores one target address and calls that target's
+manager-authorized `upgrade(wasm_hash)` entry point after all gates and the
+timelock pass. The target itself installs the uploaded hash with
+`update_current_contract_wasm`; rollback can install only the previous
+`last_known_good` hash. See [docs/UPGRADE_FLOW.md](docs/UPGRADE_FLOW.md) for the
+authorization chain and target requirements.
 
 ### Roles
 
@@ -122,7 +144,21 @@ set_limits(...)                              // owner only, within hard bounds
 
 ## Antibody suite
 
-Located in `antibodies/`. Each vector is a script plus a signed manifest.
+The JSON attack vectors and manifest live in `antibodies/`. The vectors have
+machine-readable expected outcomes and state assertions; they are not
+cryptographically signed.
+
+The Rust test crate at `contracts/tests/antibodies/` loads every vector listed
+in the manifest and replays the payment cases against the checked-out Guard
+contract in a Soroban test environment. It also executes the alarm-key attempt
+against the Upgrade Manager with a ready proposal. The replay compares each
+decision and final budget state with the vector expectations, including a
+follow-up call proving the per-bot pause persists after a cap denial. A
+deliberately vulnerable per-payment-only Guard is included as a negative
+control, and the split-payment vector must reject it.
+
+This validates the checked-out Rust contract sources; it does not load an
+arbitrary candidate WASM.
 
 | ID | Attack | Expected result |
 |---|---|---|
@@ -132,10 +168,10 @@ Located in `antibodies/`. Each vector is a script plus a signed manifest.
 | 004 | Refund far above the per-bot cap | Rejected |
 | 005 | Alarm key attempts upgrade | Rejected |
 
-Run against any candidate rulebook:
+Run the real source-level replays:
 
 ```bash
-./scripts/run_antibodies.sh <candidate_wasm_hash>
+./scripts/run_antibodies.sh
 ```
 
 ---
@@ -152,11 +188,47 @@ cd contracts && stellar contract build
 cargo test
 
 # deploy to testnet
-./scripts/deploy_testnet.sh
+cd ..
+[ -f .env ] || cp .env.example .env
+bash ./scripts/deploy_testnet.sh
 
-# start the demo dashboard
-cd dashboard && npm install && npm run dev
+# install and start the Testnet dashboard (Node.js 22.12+)
+cd dashboard && npm ci && npm run dev
 ```
+
+The deployment script creates or reuses the owner, alarm, and rollback identities
+through the Stellar CLI, funds them on Testnet, deploys and initializes the Guard,
+Upgrade Manager, and three bot wallets, funds each wallet with the configured
+SEP-41 token, then runs a small payment through the first wallet. New identities
+use the OS secure store; `.env` contains only public aliases and deployment
+settings. The default token is the testnet native XLM Stellar Asset Contract.
+For another token, set `CANARYFUSE_TOKEN_ID` to its deployed SAC address and
+ensure the owner account holds enough of that asset. Contract IDs and public
+addresses are written to `deployments/testnet.json`.
+
+After a Testnet deployment, the dashboard uses that manifest to read Guard epoch limits, active fleet and
+bot pauses, and each wallet's SEP-41/SAC balance through Testnet RPC. It submits
+accepted writes through the Stellar CLI using the owner or alarm identity
+aliases already held in the local CLI keystore; the expected alarm-key upgrade
+rejection stops during simulation without submitting a transaction. The
+dashboard never asks for or exposes secret keys. The server binds to loopback
+and accepts state-changing requests only from the local dashboard origin. The
+default page is live Testnet mode. Add `?mock=1` to the URL for the clearly
+labeled in-memory demo, which never sends transactions.
+
+The 10-bot burst represents ten simulated request sources routed across the
+three deployed wallet contracts. Each run creates a fresh Friendbot-funded
+recipient identity in the CLI secure store; it does not deploy ten wallets.
+Deploy the updated contracts before using the live dashboard because its pause
+readouts require the Guard pause getters.
+
+The CLI syntax follows Stellar's [Testnet deployment guide](https://developers.stellar.org/docs/build/smart-contracts/getting-started/deploy-to-testnet),
+[contract argument guide](https://developers.stellar.org/docs/tools/cli/cookbook/contract-invoke-arguments),
+the [SAC deployment guide](https://developers.stellar.org/docs/tools/cli/cookbook/deploy-stellar-asset-contract),
+[Stellar CLI contract invoke reference](https://developers.stellar.org/docs/tools/cli/stellar-cli#stellar-contract-invoke),
+[RPC getter guide](https://developers.stellar.org/docs/build/guides/rpc/generate-ledger-keys#read-through-a-getter),
+[SDK transaction simulation guide](https://developers.stellar.org/docs/build/guides/transactions/simulateTransaction-Deep-Dive),
+and [dapp frontend guide](https://developers.stellar.org/docs/build/apps/dapp-frontend).
 
 Project layout:
 
@@ -165,9 +237,11 @@ contracts/
   guard/
   bot_wallet/
   upgrade_manager/
-antibodies/          # replayable attack vectors
-scripts/             # deploy, run_antibodies, shadow_run, bot simulator
-dashboard/           # live demo UI
+  tests/
+    antibodies/       # Soroban replay test crate
+antibodies/           # replayable attack vectors
+scripts/              # deploy, run_antibodies, shadow_run, bot simulator
+dashboard/            # live demo UI
 ```
 
 ### Local MVP
@@ -182,30 +256,33 @@ cargo test --workspace
 stellar contract build
 ```
 
-Run the five replayable antibody vectors locally:
+Run the five replayable antibody scenarios locally:
 
 ```bash
-./scripts/run_antibodies.sh <candidate_wasm_hash>
+# From the repository root
+./scripts/run_antibodies.sh
 ```
 
 Start the demo dashboard:
 
 ```bash
 cd dashboard
-npm install
+npm ci
 npm run dev
 ```
 
 ---
 
-## Demo (3 minutes, testnet)
+## Demo (3 minutes, testnet; intended flow, not yet run against Testnet)
 
-The dashboard shows a live pool balance and the status of each bot (3 to 5 real wallets, the rest simulated traffic, labelled as such).
+The dashboard reads the deployed Guard and the balances of the three on-chain
+wallet contracts. Ten burst requests are labeled as simulated sources and are
+routed across those three contracts; they are not ten deployed wallets.
 
-1. **Prompt-inject bot #7:** the payment is rejected and only that bot is paused.
-2. **Steal the alarm key and attempt a rulebook swap:** rejected; the only effect is an auto-expiring pause.
-3. **Fire a 10-bot burst:** the guard declines payments once the limit is hit.
-4. **Ship the loophole rulebook:** the antibody suite and shadow mode flag it, promotion is blocked, and a new antibody appears.
+1. **Tricked refund:** an over-cap payment is submitted and the Guard denies it.
+2. **Alarm-key tighten:** the alarm identity creates a short, auto-expiring fleet pause.
+3. **Alarm-key upgrade attempt:** the owner-only Upgrade Manager rejects the alarm identity during simulation.
+4. **Fire a 10-bot burst:** requests use a fresh recipient; the Guard rejects attempts once configured recipient limits are reached.
 
 ---
 
@@ -236,6 +313,18 @@ The dashboard shows a live pool balance and the status of each bot (3 to 5 real 
 - [ ] M-of-N verifier attestations
 - [ ] Funded decoy with bounty
 - [ ] CAP-85 shared-executable deployment, if available
+
+## Project status files
+
+`STATUS.md` contains the detailed implementation and remaining-work inventory. `MIN_STATUS.md` is the concise version.
+
+To refresh their source-change timestamp and code/config inventory as files are edited, start the local watcher from the repository root:
+
+```bash
+node scripts/watch_status.js
+```
+
+The watcher does not infer feature completion. Update both status summaries as part of the code change; the detailed file should include implementation and verification evidence, while the concise file should summarize the current state and highest-priority gaps.
 
 ## License
 
