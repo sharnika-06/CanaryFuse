@@ -16,7 +16,7 @@ CanaryFuse is an MVP scaffold for a shared Soroban safety layer. The repository 
 - A local Node.js dashboard with a Testnet RPC read path and Testnet transaction actions, plus an explicit simulated mode at `?mock=1`.
 - Deployment and shadow-mode shell-script entry points.
 
-The repository does **not** currently contain a complete, tested, deployed, or end-to-end production safety system. The first GitHub Actions run executed the antibody (3) and wallet (4) tests successfully, then failed five Guard event assertions; the Upgrade Manager suite was not reached. Those Guard failures came from reading `env.events().all()` after later calls had replaced the last-invocation event list, so the test assertions have been moved immediately after the publishing calls. The corrected CI run is pending. Local test execution and Clippy remain blocked by Windows Application Control. Dashboard RPC and action flows are written but not verified against a deployment; the Testnet manifest and Stellar CLI are unavailable here. The replay runner tests checked-out Rust sources rather than arbitrary candidate WASM.
+The repository does **not** currently contain a complete, tested, deployed, or end-to-end production safety system. The first GitHub Actions run executed antibody (3) and wallet (4) tests successfully, then failed five Guard event assertions because each read events after a later call. Those assertions are reordered. The second run passed formatting and CLI installation but the Soroban build found missing `overflow-checks = true`; the documented profile setting is now added, and another CI run is pending. Local test execution and Clippy remain blocked by Windows Application Control. Dashboard RPC and action flows are written but not verified against a deployment; the Testnet manifest and Stellar CLI are unavailable here. The replay runner tests checked-out Rust sources rather than arbitrary candidate WASM.
 
 ## Completed
 
@@ -35,8 +35,8 @@ The repository does **not** currently contain a complete, tested, deployed, or e
 - Added [.github/workflows/ci.yml](.github/workflows/ci.yml) for pushes and pull requests.
 - Installs stable Rust with the Stellar-documented `wasm32v1-none` target and Stellar CLI action `stellar/stellar-cli@v30.1.0`.
 - Caches Cargo dependencies/build output and runs `cargo fmt --all -- --check`, builds Soroban contracts, runs all-target Clippy with warnings denied, workspace tests, and JavaScript syntax checks. The action `stellar/stellar-cli@v30.1.0` is present in Stellar's current CLI install documentation.
-- The first PR run passed formatting and Clippy (with two `unnecessary_map_or` warnings), then failed 5 of 15 Guard tests. The event expectation tests read events after subsequent invocations, contrary to Stellar's testing guide; they now check events immediately after publication. The two Clippy warnings are fixed with `is_some_and`; the rerun will fail on any remaining warning.
-- Local formatting and test-binary compilation pass; local test execution and Clippy remain blocked by Windows Application Control. Stellar CLI is unavailable locally; the corrected CI run is pending.
+- Run 1 passed formatting and Clippy (with two `unnecessary_map_or` warnings), then failed 5 of 15 Guard tests because test event assertions followed later invocations. They now check events immediately after publication, and both Clippy warnings are fixed with `is_some_and`.
+- Run 2 passed formatting and installed Stellar CLI 30.1.0, but `stellar contract build` correctly rejected the missing release overflow-check setting. Added `[profile.release] overflow-checks = true` as required by Stellar docs; next CI run pending. Local test execution and Clippy remain blocked by Windows Application Control, and Stellar CLI is unavailable locally.
 - Latest Graphify `update` scanned 33 files and re-extracted 3 changed code files. It found no topology changes, so the 321-node/492-edge graph outputs were left untouched. Its fail-closed check retained 52 nodes from four existing files no longer in the scan corpus; documentation semantic updates remain pending.
 
 ### Repository and Documentation
@@ -475,7 +475,7 @@ The dashboard's live Testnet code path, mock-only fallback, action UI, and loopb
 
 ### CI/CD and Automation
 
-The push/PR workflow has run once: formatting passed, Clippy completed with two warnings, antibody (3) and wallet (4) tests passed, and Guard tests failed five event assertions. The test ordering and Clippy warnings are fixed; the workflow now builds Wasm before tests and enforces warning-free all-target Clippy. The corrected run is pending. Remaining automation includes:
+The push/PR workflow has run twice. Run 1 exposed five Guard event assertion-order failures and two Clippy warnings; these are fixed. Run 2 passed formatting and CLI installation but found the missing release overflow setting at the Soroban build step. The setting is added per Stellar's Rust dialect guidance; another run is pending. CI builds Wasm before tests and enforces warning-free all-target Clippy. Remaining automation includes:
 
 - Runtime verification of the antibody replay target in GitHub Actions.
 - Dashboard build/start smoke test in GitHub Actions (a local manual smoke test passed).
@@ -536,8 +536,8 @@ Potential additions include:
 | Arbitrary candidate WASM replay | Not implemented |
 | Stellar CLI | Not available on `PATH`; deployment script not executed |
 | Testnet deployment flow | Written; build/deploy/init/funding/smoke path not run against Testnet |
-| Soroban WASM build | Prior workflow skipped build after tests failed; moved before tests for the rerun; not yet verified |
-| GitHub Actions CI | First PR run failed at 5 Guard event assertions; corrections are prepared for this push; rerun pending |
+| Soroban WASM build | Run 2 reached `stellar contract build`, which failed because `[profile.release] overflow-checks = true` was missing; added for the next run |
+| GitHub Actions CI | Run 1 failed at 5 Guard event assertions; run 2 failed at Wasm build configuration; both causes corrected, next run pending |
 | Graphify | `graphify update .` re-extracted 3 of 33 scanned code files; no topology change, so outputs were left untouched. Fail-closed retained 52 nodes from four files absent from the scan corpus. Documentation semantic updates remain pending |
 | Testnet deployment | Not performed |
 | Contract initialization | Not performed |

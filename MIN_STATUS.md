@@ -19,7 +19,7 @@
 - Dashboard mock behavior is now opt-in via `?mock=1`; the server binds to loopback, protects POSTs by Origin, and displays pending/success/failure results and explorer links when hashes are available.
 - Added active fleet/bot pause getters and expiry assertions. SDK 17.5.0 requires Node.js 22.12+; CI now installs Node 22 and dashboard dependencies.
 - `npm ci`, JavaScript syntax checks, Testnet RPC connectivity, and browser mock flows pass; live RPC contract calls and transactions remain unverified without a deployment manifest/CLI.
-- PR #1 runs the CI workflow. Its first run passed formatting, Clippy, antibodies (3), and wallet tests (4), then failed five Guard event assertions because later reads cleared the last-invocation event list. The event assertions are now moved directly after their publishing calls; rerun pending. CI now builds Soroban contracts before tests and treats all-target Clippy warnings as errors.
+- PR #1 runs the CI workflow. Run 1 passed formatting, Clippy, antibodies (3), and wallet tests (4), then failed five Guard event assertions because later reads cleared the last-invocation event list; the assertions are corrected. Run 2 passed formatting and CLI installation but the Wasm build found missing `overflow-checks = true`; adding the setting per Stellar docs. CI builds before tests and denies all-target Clippy warnings.
 - `graphify update .` re-extracted 3 of 33 scanned code files; no topology change was detected. Its fail-closed check retained 52 nodes from four files absent from the scan corpus; documentation semantic updates remain pending.
 - Detailed implementation inventory and remaining work in [STATUS.md](STATUS.md).
 
