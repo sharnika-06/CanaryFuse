@@ -106,7 +106,7 @@ fn ensure_alarm_cooldown(env: &Env) -> Result<(), Error> {
         .storage()
         .instance()
         .get::<Key, u32>(&Key::AlarmCooldown)
-        .map_or(false, |cooldown_until| now < cooldown_until)
+        .is_some_and(|cooldown_until| now < cooldown_until)
     {
         return Err(Error::CooldownActive);
     }
@@ -250,7 +250,7 @@ impl GuardContract {
                 .storage()
                 .instance()
                 .get::<Key, Pause>(&Key::NewRecipientPause)
-                .map_or(false, |pause| now < pause.expires_at)
+                .is_some_and(|pause| now < pause.expires_at)
         {
             return Err(Error::NewRecipientsBlocked);
         }
@@ -579,14 +579,6 @@ mod test {
 
         assert!(client.check_and_record(&bot, &recipient, &20));
         assert_eq!(
-            client.get_epoch_state(),
-            EpochState {
-                epoch: 0,
-                used: 20,
-                recipient_used: 20,
-            }
-        );
-        assert_eq!(
             env.events().all(),
             soroban_sdk::vec![
                 &env,
@@ -596,6 +588,14 @@ mod test {
                     (20i128, true).into_val(&env)
                 )
             ]
+        );
+        assert_eq!(
+            client.get_epoch_state(),
+            EpochState {
+                epoch: 0,
+                used: 20,
+                recipient_used: 20,
+            }
         );
         assert_eq!(
             env.as_contract(&client.address, || {
@@ -621,17 +621,6 @@ mod test {
             Ok(Ok(false))
         );
         assert_eq!(
-            env.as_contract(&contract_id, || {
-                env.storage()
-                    .persistent()
-                    .get::<Key, Pause>(&Key::BotPause(bot.clone()))
-            }),
-            Some(Pause {
-                expires_at: 5,
-                cooldown_until: 10,
-            })
-        );
-        assert_eq!(
             env.events().all(),
             soroban_sdk::vec![
                 &env,
@@ -646,6 +635,17 @@ mod test {
                     (101i128, false).into_val(&env)
                 )
             ]
+        );
+        assert_eq!(
+            env.as_contract(&contract_id, || {
+                env.storage()
+                    .persistent()
+                    .get::<Key, Pause>(&Key::BotPause(bot.clone()))
+            }),
+            Some(Pause {
+                expires_at: 5,
+                cooldown_until: 10,
+            })
         );
         assert_eq!(
             client.try_check_and_record(&bot, &recipient, &1),
@@ -745,13 +745,6 @@ mod test {
         let recipient = Address::generate(&env);
         client.tighten(&2);
         assert_eq!(
-            client.get_fleet_pause(),
-            Some(Pause {
-                expires_at: 2,
-                cooldown_until: 4
-            })
-        );
-        assert_eq!(
             env.events().all(),
             soroban_sdk::vec![
                 &env,
@@ -761,6 +754,13 @@ mod test {
                     (2u32, 4u32).into_val(&env)
                 )
             ]
+        );
+        assert_eq!(
+            client.get_fleet_pause(),
+            Some(Pause {
+                expires_at: 2,
+                cooldown_until: 4
+            })
         );
 
         assert_eq!(
@@ -779,13 +779,6 @@ mod test {
         let recipient = Address::generate(&env);
         client.tighten_bot(&bot, &2);
         assert_eq!(
-            client.get_bot_pause(&bot),
-            Some(Pause {
-                expires_at: 2,
-                cooldown_until: 4
-            })
-        );
-        assert_eq!(
             env.events().all(),
             soroban_sdk::vec![
                 &env,
@@ -795,6 +788,13 @@ mod test {
                     (2u32, 4u32).into_val(&env)
                 )
             ]
+        );
+        assert_eq!(
+            client.get_bot_pause(&bot),
+            Some(Pause {
+                expires_at: 2,
+                cooldown_until: 4
+            })
         );
 
         assert_eq!(
@@ -1053,8 +1053,6 @@ mod test {
             (updated.clone(),).into_val(&env),
             |client: &GuardContractClient<'_>| client.set_limits(&updated)
         );
-
-        assert_eq!(client.get_limits(), updated);
         assert_eq!(
             env.events().all(),
             soroban_sdk::vec![
@@ -1066,6 +1064,7 @@ mod test {
                 )
             ]
         );
+        assert_eq!(client.get_limits(), updated);
         assert_eq!(
             env.as_contract(&contract_id, || {
                 env.storage().instance().get::<Key, Pause>(&Key::FleetPause)

@@ -46,17 +46,17 @@ jobs:
         working-directory: contracts
         run: cargo fmt --all -- --check
 
+      - name: Build Soroban contracts
+        working-directory: contracts
+        run: stellar contract build
+
       - name: Run Clippy
         working-directory: contracts
-        run: cargo clippy --workspace
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Run Rust tests
         working-directory: contracts
         run: cargo test --workspace
-
-      - name: Build Soroban contracts
-        working-directory: contracts
-        run: stellar contract build
 
       - name: Check JavaScript syntax
         run: |
