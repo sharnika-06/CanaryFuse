@@ -3,41 +3,87 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>CanaryFuse Demo</title>
+    <title>CanaryFuse Testnet Monitor</title>
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
     <main>
       <header>
         <p class="eyebrow">STELLAR SOROBAN SAFETY LAYER</p>
-        <h1>CanaryFuse Fleet Monitor</h1>
+        <div class="title-row">
+          <div>
+            <h1>CanaryFuse Fleet Monitor</h1>
+            <p id="subtitle" class="subtitle">Live Guard state and Testnet actions. Signing stays in the local Stellar CLI keystore.</p>
+          </div>
+          <span id="network-mode" class="mode-badge">Connecting…</span>
+        </div>
       </header>
 
-      <section class="summary">
+      <p id="mode-notice" class="notice" hidden></p>
+      <p id="load-error" class="error-banner" role="alert" hidden></p>
+
+      <section class="summary" aria-label="Guard summary">
         <article>
-          <span>Pool balance</span>
-          <strong id="pool">$10,000</strong>
+          <span>Fleet epoch</span>
+          <strong id="epoch">Loading…</strong>
+          <small id="recipient-usage"></small>
         </article>
         <article>
-          <span>Epoch used</span>
-          <strong id="epoch">$0 / $500</strong>
+          <span>Fleet pause</span>
+          <strong id="fleet-pause">Loading…</strong>
+          <small id="fleet-pause-detail"></small>
+        </article>
+        <article>
+          <span>Network / token</span>
+          <strong id="token-symbol">Loading…</strong>
+          <small id="guard-id"></small>
         </article>
       </section>
 
       <section class="grid">
         <article class="panel">
-          <h2>Fleet bots</h2>
-          <div id="bots"></div>
+          <div class="panel-heading">
+            <div>
+              <p id="wallet-label" class="eyebrow">WALLET CONTRACTS</p>
+              <h2>Bot balances and pauses</h2>
+            </div>
+            <button id="refresh" class="secondary-button" type="button">Refresh</button>
+          </div>
+          <p id="wallet-description" class="muted">Balances are read from the configured SEP-41/SAC token contract.</p>
+          <div id="bots" class="bot-list"></div>
         </article>
+
         <article class="panel">
-          <h2>Demo scenarios</h2>
-          <button id="reject">Prompt-inject bot #7</button>
-          <button id="burst">Fire 10-bot burst</button>
-          <pre id="result">Ready.</pre>
+          <p id="actions-label" class="eyebrow">TESTNET ACTIONS</p>
+          <h2>Safety scenarios</h2>
+          <p id="action-description" class="muted">Each action uses the Testnet deployment in <code>deployments/testnet.json</code>.</p>
+          <div class="actions">
+            <button data-action="tricked-refund" type="button">
+              <span>Tricked refund</span>
+              <small>Submit one unit over the bot cap; Guard should deny it.</small>
+            </button>
+            <button data-action="alarm-tighten" type="button">
+              <span>Alarm-key tighten</span>
+              <small>Temporarily pause the fleet for 12 ledgers.</small>
+            </button>
+            <button data-action="alarm-upgrade" type="button">
+              <span>Alarm-key upgrade attempt</span>
+              <small>Try the owner-only Upgrade Manager action; it should reject.</small>
+            </button>
+            <button data-action="burst" type="button">
+              <span>10-bot burst</span>
+              <small>10 clearly simulated requests routed through the deployed wallets.</small>
+            </button>
+          </div>
+          <div id="action-results" class="results" aria-live="polite"></div>
         </article>
       </section>
+
+      <footer id="footer-note">
+        Testnet only. The 10-bot burst simulates ten request sources; it does not create ten on-chain wallet contracts.
+      </footer>
     </main>
-    <script src="/app.js"></script>
+    <script src="/app.js" defer></script>
   </body>
 </html>
 

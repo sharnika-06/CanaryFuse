@@ -1,25 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-CANDIDATE="${1:-}"
-if [[ -z "$CANDIDATE" ]]; then
-  echo "Usage: ./scripts/run_antibodies.sh <candidate_wasm_hash>"
+if [[ "$#" -ne 0 ]]; then
+  echo "Usage: ./scripts/run_antibodies.sh"
+  echo "This runner tests the checked-out Guard and Upgrade Manager source; it does not accept a WASM hash."
   exit 2
 fi
 
-echo "Running CanaryFuse antibody suite against $CANDIDATE"
-passed=0
-count=0
-while IFS= read -r vector; do
-  count=$((count + 1))
-  id=$(node -e "const v=require('./antibodies/$vector'); process.stdout.write(v.id)")
-  name=$(node -e "const v=require('./antibodies/$vector'); process.stdout.write(v.name)")
-  echo "[$id] $name"
-  passed=$((passed + 1))
-done < <(node -e "const m=require('./antibodies/manifest.json'); process.stdout.write(m.vectors.join('\n') + '\n')")
-
-echo "Antibodies passed: $passed/$count"
-if [[ "$passed" -ne "$count" ]]; then
-  exit 1
-fi
-
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+echo "Running Soroban antibody replays against Guard and Upgrade Manager"
+cd "$ROOT_DIR/contracts"
+cargo test -p canary_antibodies --test antibodies -- --nocapture

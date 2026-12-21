@@ -10,6 +10,18 @@
     {"bot":"bot-5","recipient":"fresh-5","amount":20},
     {"bot":"bot-6","recipient":"fresh-6","amount":20}
   ],
-  "expected": "Fleet new-recipient budget is capped at $100"
+  "expected": "Fleet new-recipient budget is capped at $100",
+  "expected_results": [
+    "allowed",
+    "allowed",
+    "allowed",
+    "allowed",
+    "allowed",
+    "recipient_fleet_limit_exceeded"
+  ],
+  "expected_state": {
+    "epoch_used": 100,
+    "new_recipient_used": 100
+  }
 }
 

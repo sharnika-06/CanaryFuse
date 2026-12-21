@@ -5,6 +5,12 @@
   "scripts": {
     "dev": "node server.js",
     "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "dependencies": {
+    "@stellar/stellar-sdk": "17.5.0"
   }
 }
 

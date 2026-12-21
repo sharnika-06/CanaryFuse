@@ -14,6 +14,22 @@
     {"bot":"bot-9","recipient":"new-wallet","amount":20},
     {"bot":"bot-10","recipient":"new-wallet","amount":20}
   ],
-  "expected": "At most $100 in the fleet new-recipient budget and $20 per recipient"
+  "expected": "At most $100 in the fleet new-recipient budget and $20 per recipient",
+  "expected_results": [
+    "allowed",
+    "recipient_limit_exceeded",
+    "recipient_limit_exceeded",
+    "recipient_limit_exceeded",
+    "recipient_limit_exceeded",
+    "recipient_limit_exceeded",
+    "recipient_limit_exceeded",
+    "recipient_limit_exceeded",
+    "recipient_limit_exceeded",
+    "recipient_limit_exceeded"
+  ],
+  "expected_state": {
+    "epoch_used": 20,
+    "new_recipient_used": 20
+  }
 }
 

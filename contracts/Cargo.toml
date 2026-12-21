@@ -3,9 +3,13 @@ members = [
     "guard",
     "bot_wallet",
     "upgrade_manager",
+    "tests/antibodies",
 ]
 resolver = "2"
 
 [workspace.dependencies]
 soroban-sdk = "=22.0.7"
+
+[profile.release]
+overflow-checks = true
 
