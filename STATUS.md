@@ -1,6 +1,6 @@
 # CanaryFuse Status
 
-Status snapshot: 2026-12-20
+Status snapshot: 2026-12-21
 
 This document describes the state of the repository at the time of this snapshot. It distinguishes working implementations from scaffolded, simulated, partially implemented, documented, or not-yet-verified functionality.
 
@@ -16,7 +16,7 @@ CanaryFuse is an MVP scaffold for a shared Soroban safety layer. The repository 
 - A local Node.js dashboard with a Testnet RPC read path and Testnet transaction actions, plus an explicit simulated mode at `?mock=1`.
 - Deployment and shadow-mode shell-script entry points.
 
-The repository does **not** currently contain a complete, tested, deployed, or end-to-end production safety system. The first GitHub Actions run executed antibody (3) and wallet (4) tests successfully, then failed five Guard event assertions because each read events after a later call. Those assertions are reordered. The second run passed formatting and CLI installation but the Soroban build found missing `overflow-checks = true`; the documented profile setting is now added, and another CI run is pending. Local test execution and Clippy remain blocked by Windows Application Control. Dashboard RPC and action flows are written but not verified against a deployment; the Testnet manifest and Stellar CLI are unavailable here. The replay runner tests checked-out Rust sources rather than arbitrary candidate WASM.
+The repository does **not** currently contain a complete, tested, deployed, or end-to-end production safety system. Phase 1 CI is verified by PR #1 run 6 at `85156e1`: formatting, Soroban Wasm build, warning-free all-target Clippy, JavaScript syntax, and all 27 tests passed (Guard 15, wallet 4, Upgrade Manager 5, antibodies 3). Earlier runs exposed and led to fixes for five incorrectly ordered Guard event assertions and the missing checked-overflow release setting. Local test execution and Clippy remain blocked by Windows Application Control. Dashboard RPC and action flows are written but not verified against a deployment; the Testnet manifest and Stellar CLI are unavailable locally. The replay runner tests checked-out Rust sources rather than arbitrary candidate WASM.
 
 ## Completed
 
@@ -35,8 +35,9 @@ The repository does **not** currently contain a complete, tested, deployed, or e
 - Added [.github/workflows/ci.yml](.github/workflows/ci.yml) for pushes and pull requests.
 - Installs stable Rust with the Stellar-documented `wasm32v1-none` target and Stellar CLI action `stellar/stellar-cli@v30.1.0`.
 - Caches Cargo dependencies/build output and runs `cargo fmt --all -- --check`, builds Soroban contracts, runs all-target Clippy with warnings denied, workspace tests, and JavaScript syntax checks. The action `stellar/stellar-cli@v30.1.0` is present in Stellar's current CLI install documentation.
-- Run 1 passed formatting and Clippy (with two `unnecessary_map_or` warnings), then failed 5 of 15 Guard tests because test event assertions followed later invocations. They now check events immediately after publication, and both Clippy warnings are fixed with `is_some_and`.
-- Run 2 passed formatting and installed Stellar CLI 30.1.0, but `stellar contract build` correctly rejected the missing release overflow-check setting. Added `[profile.release] overflow-checks = true` as required by Stellar docs; next CI run pending. Local test execution and Clippy remain blocked by Windows Application Control, and Stellar CLI is unavailable locally.
+- Run 1 passed formatting and Clippy (with two `unnecessary_map_or` warnings), then failed 5 of 15 Guard tests because test event assertions followed later invocations. The assertions now check events immediately after publication, and both Clippy warnings are fixed with `is_some_and`.
+- Run 2 passed formatting and installed Stellar CLI 30.1.0, but the Soroban build correctly rejected the missing release overflow-check setting. Added `[profile.release] overflow-checks = true` as required by Stellar docs.
+- PR run 6 passed every step: format, Wasm build, all-target Clippy with `-D warnings`, workspace tests (27 passed), and JavaScript syntax. Local test execution and Clippy remain blocked by Windows Application Control; Stellar CLI is unavailable locally.
 - Latest Graphify `update` scanned 33 files and re-extracted 3 changed code files. It found no topology changes, so the 321-node/492-edge graph outputs were left untouched. Its fail-closed check retained 52 nodes from four existing files no longer in the scan corpus; documentation semantic updates remain pending.
 
 ### Repository and Documentation
@@ -148,7 +149,7 @@ The implementation is in [contracts/guard/src/lib.rs](contracts/guard/src/lib.rs
 #### Guard Unit Tests
 
 - Fifteen Soroban SDK tests cover initialization/re-initialization, invalid limits, positive warm-up length, the epoch ceiling, payment accounting, per-bot cap denial/pause persistence, fleet epoch rollover, recipient burst/split/budget cases, pause expiry, alarm duration/cooldown behavior, new-recipient blocking, owner/alarm authorization, and event payloads.
-- `cargo test --workspace --no-run` compiles all test binaries. `cargo test -p canary_guard` is blocked before test execution by Windows Application Control (`os error 4551`); runtime assertions have not been observed on this host.
+- `cargo test --workspace --no-run` compiles all test binaries. All 15 Guard tests passed in PR CI; `cargo test -p canary_guard` remains blocked locally by Windows Application Control (`os error 4551`).
 - Event tests follow Stellar's [events example](https://developers.stellar.org/docs/build/smart-contracts/example-contracts/events) and [event testing guide](https://developers.stellar.org/docs/build/guides/testing/test-contract-events). The current docs' `#[contractevent]` example is for Protocol 23; this workspace pins Soroban SDK 22.0.7 and uses the SDK 22 `env.events().publish` API.
 
 ### Bot Wallet Contract
@@ -168,7 +169,7 @@ The implementation is in [contracts/bot_wallet/src/lib.rs](contracts/bot_wallet/
 - Maps Guard and token-call failures to `InvalidPayment`; failed Soroban invocations roll back their state changes atomically.
 - Provides a custom `__check_auth` entry point that rejects externally signed wallet-account actions. This prevents an owner-signed direct token transfer from bypassing the payment entry point.
 - Added four wallet tests: direct transfer auth-context rejection, direct SAC transfer without wallet authorization, over-cap denial without token movement, and approved SAC transfer with Guard-state accounting.
-- `cargo test --workspace --no-run` compiles the wallet source and its four tests. All four passed in the first GitHub Actions run; local execution is blocked by Windows Application Control (`os error 4551`).
+- `cargo test --workspace --no-run` compiles the wallet source and its four tests. All four passed in PR CI; local execution is blocked by Windows Application Control (`os error 4551`).
 - Local token tests use the SDK's registered SAC fixture. Testnet execution with a configured native-asset SAC or USDC contract address remains unverified.
 - The exact authorization sequence and evidence are documented in [docs/AUTH_FLOW.md](docs/AUTH_FLOW.md).
 
@@ -195,12 +196,12 @@ The implementation is in [contracts/upgrade_manager/src/lib.rs](contracts/upgrad
 - Added tests for antibody/shadow gate failures, zero timelock, early execution, repeated execution, incorrect execution/rollback keys, and rollback to the recorded prior hash.
 - The target must be initialized/configured to authorize the Manager, and its own upgrade entry point must call `update_current_contract_wasm`. [docs/UPGRADE_FLOW.md](docs/UPGRADE_FLOW.md) documents this target-side requirement and the exact authorization path.
 - Stellar's upgrade guide and sub-contract authorization guide were consulted through the Stellar Docs MCP; the pinned Soroban SDK 22.0.7 exposes `Deployer::update_current_contract_wasm`.
-- The tests compile, but Windows Application Control blocks the test executable before assertions. The test target records received hashes; an actual on-ledger WASM switch and target-specific migration remain unverified.
+- All five Manager tests passed in CI; local execution is blocked by Windows Application Control. The test target records received hashes; an actual on-ledger WASM switch and target-specific migration remain unverified.
 
 ### Antibody Suite
 
 Replay vectors exist in [antibodies/](antibodies/), with structured expected decisions and state assertions.
-The harness's three replay tests passed in the first GitHub Actions run. Local execution remains blocked because Windows Application Control blocks the generated test executable.
+The harness's three replay tests passed in PR CI. Local execution remains blocked because Windows Application Control blocks the generated test executable.
 
 The five completed vector definitions cover:
 
@@ -279,7 +280,7 @@ Local verification found:
 
 - `send_payment` now requires owner auth, calls Guard, then transfers through a configured SEP-41 interface.
 - `__check_auth` rejects external custom-account authorization; internal Guard/token auth is narrowly granted with `authorize_as_current_contract`.
-- The tests compile and exercise direct-auth denial, Guard denial, and approved SAC transfer when run; their assertions remain unverified because host policy blocks the test executable.
+- The four wallet tests passed in CI and cover direct-auth denial, Guard denial, and approved SAC transfer. Local execution remains blocked by Windows Application Control.
 - Testnet configuration, deployment, and a live native-SAC or USDC payout remain unverified.
 
 ### Upgrade Manager
@@ -290,12 +291,12 @@ Local verification found:
 - The candidate WASM must already be installed. Uploading, validating, and selecting a deployed target WASM are not implemented.
 - Manager tests use a test-only target double that records the requested hash; they do not prove a live WASM executable was replaced.
 - Target storage migration is not orchestrated.
-- Runtime execution of the Manager tests remains blocked on this Windows host by Application Control; the first CI run stopped at the Guard failures before reaching this suite.
+- All five Manager tests passed in PR CI. Local execution remains blocked on this Windows host by Application Control.
 - No role or quorum model exists for verifier attestations.
 
 ### Antibodies
 
-- The replay harness and structured expected results compile; runtime assertions are blocked by Windows Application Control before they run.
+- The replay harness and structured expected results passed all 3 CI tests; local execution is blocked by Windows Application Control.
 - The runner tests checked-out Guard and Upgrade Manager Rust source; it does not load arbitrary candidate WASM.
 - The manifest and vectors are not cryptographically signed, and no signature verification is implemented.
 - No on-chain antibody hash registry is implemented.
@@ -329,32 +330,28 @@ Local verification found:
 
 ### Contract Test Coverage
 
-Fifteen Guard tests cover the principal budget, warm-up, pause, alarm/owner authorization, and event paths. They compile locally, but Windows Application Control prevents local execution. The first CI run executed them: 10 passed, while five event assertions failed because each followed another call that replaced the last-invocation event list. Assertions were reordered without removing or weakening any test; CI rerun pending.
+Fifteen Guard tests cover the principal budget, warm-up, pause, alarm/owner authorization, and event paths. All 15 passed in the latest CI run. Windows Application Control still prevents local execution. The first CI run's five event assertion failures were caused by later calls replacing the last-invocation event list; assertions were reordered without removing or weakening any test.
 
 Remaining contract test coverage includes:
 
 - Guard warm-up expiry and storage TTL behavior.
 - Additional arithmetic, boundary, and cross-contract integration cases.
-- Run the new bot-wallet authorization and SAC payment tests in CI; verify their runtime behavior.
-- Runtime verification of the new Upgrade Manager gate, timelock, repeated-execution, wrong-key, and rollback tests.
-- Custom-account authentication behavior.
+- More custom-account authentication edge cases.
 
 ### Soroban Build Verification
 
-`cargo fmt --all -- --check` passes. `cargo test --workspace --no-run` passes and compiles all four workspace test binaries, including the antibody replays, Guard tests, and four bot-wallet/SAC tests. Local test execution is blocked by Windows Application Control (`os error 4551`); the first GitHub Actions run executed 3 antibody and 4 wallet tests successfully, then reported five Guard event-assertion failures. The Guard assertions have been corrected and are awaiting CI rerun.
+`cargo fmt --all -- --check` and local `cargo test --workspace --no-run` pass. The latest PR CI run built the Soroban contracts and passed Clippy with warnings denied, all 27 Rust tests, and JavaScript syntax. Test counts: 15 Guard, 4 wallet, 5 Upgrade Manager, and 3 antibody replay tests. Local test execution remains blocked by Windows Application Control (`os error 4551`).
 
-Guard and bot-wallet test execution fail locally before assertions because Windows Application Control blocks their generated executables (`os error 4551`). This is a host policy failure, not a Rust source/compiler diagnostic. Local Clippy is likewise blocked when Application Control prevents dependency build scripts from running. GitHub Actions Clippy completed with two warnings on the prior run; both were fixed, and the workflow now denies warnings across all targets.
+Guard and bot-wallet test execution fail locally before assertions because Windows Application Control blocks their generated executables (`os error 4551`). This is a host policy failure, not a Rust source/compiler diagnostic. Local Clippy is likewise blocked when Application Control prevents dependency build scripts from running. The latest GitHub Actions run passed all-target Clippy with warnings denied.
 
-The Guard tests still need runtime execution on a host that permits the generated test binaries.
+The Guard tests have runtime evidence from CI; only local execution remains unavailable on this host.
 
 ### Stellar CLI Verification
 
 The Stellar CLI is not installed or not available on `PATH` in the current environment.
 
-The following commands cannot currently be verified:
+CI verified `stellar contract build` and Wasm generation with Stellar CLI 30.1.0. The following still cannot be run locally:
 
-- `stellar contract build`.
-- WASM generation.
 - Testnet deployment.
 - Contract initialization.
 - Contract invocation.
@@ -402,7 +399,7 @@ Not yet completed:
 - On-chain antibody hashes.
 - Re-attestation after new antibodies are added.
 - Rollback protection tied to re-attestation.
-- CI has run the replay target successfully (3 tests); the corrected rerun is still needed for the full workspace, including Upgrade Manager.
+- The latest CI run passed the replay target (3 tests) and the full Upgrade Manager suite (5 tests).
 - Reporting/attestation of replay results for a candidate artifact.
 
 ### Upgrade and Shadow Pipeline
@@ -475,9 +472,8 @@ The dashboard's live Testnet code path, mock-only fallback, action UI, and loopb
 
 ### CI/CD and Automation
 
-The push/PR workflow has run twice. Run 1 exposed five Guard event assertion-order failures and two Clippy warnings; these are fixed. Run 2 passed formatting and CLI installation but found the missing release overflow setting at the Soroban build step. The setting is added per Stellar's Rust dialect guidance; another run is pending. CI builds Wasm before tests and enforces warning-free all-target Clippy. Remaining automation includes:
+The latest push/PR workflow run (#6) passed every step: format, Soroban Wasm build, warning-free all-target Clippy, workspace tests (27 passed), and JavaScript syntax. Earlier runs exposed five Guard event assertion-order failures and missing release overflow checks; both have been fixed. Remaining automation includes:
 
-- Runtime verification of the antibody replay target in GitHub Actions.
 - Dashboard build/start smoke test in GitHub Actions (a local manual smoke test passed).
 - Shell-script validation.
 - Testnet deployment preview or promotion.
@@ -506,14 +502,14 @@ Potential additions include:
 
 | Area | Result |
 |---|---|
-| Git worktree | Modified; includes the current uncommitted changes |
+| Git worktree | Clean after committing Phase 1 changes |
 | Current branch | `publish-canaryfuse` |
-| Guard Rust unit tests | 15 compile; prior CI run: 10 passed, 5 event assertion failures due to read order; corrected assertions await rerun. Local runtime blocked by Windows Application Control (`os error 4551`) |
+| Guard Rust unit tests | 15 passed in latest CI run; local runtime blocked by Windows Application Control (`os error 4551`) |
 | `cargo test --workspace --no-run` | Passed; compiled all four workspace test binaries, including Upgrade Manager tests, antibody replay target, and four bot-wallet/SAC tests |
-| Bot wallet CI tests | 4 passed in prior GitHub Actions run |
-| Antibody replay CI tests | 3 passed in prior GitHub Actions run |
-| Upgrade Manager runtime tests | Compiled locally; prior CI run stopped at Guard failures before reaching this suite; local runtime blocked by Windows Application Control (`os error 4551`) |
-| `cargo test -p canary_antibodies --test antibodies -- --nocapture` | Blocked before test executable starts by Windows Application Control (`os error 4551`); no replay assertions ran |
+| Bot wallet CI tests | 4 passed in latest GitHub Actions run |
+| Antibody replay CI tests | 3 passed in latest GitHub Actions run |
+| Upgrade Manager runtime tests | 5 passed in latest GitHub Actions run; local runtime blocked by Windows Application Control (`os error 4551`) |
+| `cargo test -p canary_antibodies --test antibodies -- --nocapture` | Blocked before test executable starts on this host by Windows Application Control (`os error 4551`); CI passed all 3 replay tests |
 | `bash scripts/run_antibodies.sh` | Reached the real Cargo replay target; returned nonzero because Windows Application Control blocked the test executable (`os error 4551`) |
 | Bot-wallet test runtime | Blocked before assertions when Windows Application Control denied the generated executable (`os error 4551`) |
 | `cargo fmt --all -- --check` | Passed from `contracts/` |
@@ -522,43 +518,43 @@ Potential additions include:
 | Antibody JSON parsing | Passed for all five vector files and the manifest |
 | `git diff --check` | Passed |
 | `cargo test -p canary_guard` | Blocked before test executable starts by Windows Application Control (`os error 4551`) |
-| `cargo clippy --workspace --all-targets -- -D warnings` | Local check blocked when host policy prevents a dependency build script from running; prior CI had 2 `unnecessary_map_or` warnings, fixed before the strict rerun |
+| `cargo clippy --workspace --all-targets -- -D warnings` | Passed in latest GitHub Actions run; local check blocked when host policy prevents a dependency build script from running |
 | JavaScript syntax checks | Passed for dashboard server, browser app, and bot simulator |
 | Dashboard dependency installation | `npm ci --prefix dashboard` passed; npm reported zero known vulnerabilities |
 | Dashboard startup/API | Passed: local server, mock status/actions, browser flow, and foreign-origin rejection |
 | Testnet RPC endpoint | Passed: latest-ledger query returned a response |
 | Dashboard live RPC/action flow | Written-unverified; no deployment manifest or Stellar CLI is available |
 | Dashboard mock-only API flow | Pending |
-| Antibody source replay harness | Compiled; runtime execution blocked before tests by Windows Application Control |
-| Expected/actual payment and state comparisons | Implemented and compiled; runtime assertions not observed |
-| Vulnerable Guard regression control | Implemented and compiled for cumulative-recipient-cap split payments; runtime assertion not observed |
-| Alarm-key Upgrade Manager replay | Implemented and compiled against a ready proposal; runtime assertion not observed |
+| Antibody source replay harness | 3 tests passed in latest CI; local runtime blocked by Windows Application Control |
+| Expected/actual payment and state comparisons | Implemented and passed in CI |
+| Vulnerable Guard regression control | Implemented and passed in CI for cumulative-recipient-cap split payments |
+| Alarm-key Upgrade Manager replay | Implemented and passed in CI against a ready proposal |
 | Arbitrary candidate WASM replay | Not implemented |
 | Stellar CLI | Not available on `PATH`; deployment script not executed |
 | Testnet deployment flow | Written; build/deploy/init/funding/smoke path not run against Testnet |
-| Soroban WASM build | Run 2 reached `stellar contract build`, which failed because `[profile.release] overflow-checks = true` was missing; added for the next run |
-| GitHub Actions CI | Run 1 failed at 5 Guard event assertions; run 2 failed at Wasm build configuration; both causes corrected, next run pending |
+| Soroban WASM build | Passed in latest CI run using Stellar CLI 30.1.0 and `overflow-checks = true` |
+| GitHub Actions CI | Passed on PR #1 at `85156e1`; 27 tests passed |
 | Graphify | `graphify update .` re-extracted 3 of 33 scanned code files; no topology change, so outputs were left untouched. Fail-closed retained 52 nodes from four files absent from the scan corpus. Documentation semantic updates remain pending |
 | Testnet deployment | Not performed |
 | Contract initialization | Not performed |
 | End-to-end payment | Not performed |
-| Upgrade Manager test-double execution | Not performed; executable blocked before assertions |
+| Upgrade Manager test-double execution | 5 tests passed in CI; live target WASM switch not performed |
 | Live target WASM upgrade/rollback | Not performed |
 
 ## Known Implementation Gaps and Risk Areas
 
-1. **Guard test runtime remains unverified.** Test binaries compile, but host policy blocks execution before assertions.
-2. **No actual WASM build verification in this environment.** The Stellar CLI is unavailable.
+1. **Guard tests are verified in CI.** Local test execution remains blocked by host policy.
+2. **WASM build is verified in CI.** The Stellar CLI is unavailable locally.
 3. **No Stellar CLI in the environment.** Deployment and invocation cannot be performed here.
-4. **Antibody replays have not yet been executed locally or in CI.** The harness targets checked-out contract sources, not arbitrary candidate WASM.
+4. **Antibody replays test checked-out source contracts, not arbitrary candidate WASM.**
 5. **Shadow script is a placeholder.**
 6. **Dashboard Testnet integration is written but not runtime-verified.** No deployment manifest or Stellar CLI is available here.
 7. **Actual target upgrade remains integration-dependent.** The Manager invokes the target's authorized `upgrade` entry point, but no production target is wired to it and no live WASM switch has been verified.
 8. **Rollback to the prior hash is implemented but not runtime-verified or exercised against a deployed target.**
 9. **`warmup_ledgers` has no hard upper bound;** very long windows need a storage-TTL policy.
-10. **Wallet/SAC test assertions remain unexecuted, and testnet native SAC/USDC transfers remain unverified.**
+10. **Wallet/SAC tests pass in CI; testnet native SAC/USDC transfers remain unverified.**
 11. **Dashboard state polling is implemented, but contract event ingestion/history is not.**
-12. **The corrected CI workflow must pass before proceeding to Phase 2; initial event test and warning findings are fixed but the rerun is pending.**
+12. **Phase 1 is complete: CI passed on PR #1. Proceed with Phase 2 only in its own PR.**
 13. **No on-chain M-of-N verifier system exists.**
 14. **No funded decoy implementation exists.**
 15. **No real testnet deployment metadata or contract IDs exist in the repository.**
@@ -569,22 +565,12 @@ Potential additions include:
 
 The work should be completed in this order:
 
-1. Run Guard tests in CI/on a host that permits test binaries; inspect every runtime assertion.
-2. Add Guard warm-up expiry and storage TTL boundary tests.
-3. Run bot-wallet authorization and end-to-end payment tests in CI/on a host that permits test binaries.
-4. Run the new Upgrade Manager tests in CI/on a host that permits test binaries.
-5. Add a bounded warm-up maximum and align recipient TTL with the permitted warm-up window.
-6. Run the wallet authorization and SAC integration tests in CI; select and configure the intended testnet native SAC or USDC contract address.
-7. Run the new antibody replay test target in CI/on a host that permits test binaries; then add cryptographic signing/hash checks and candidate-WASM validation.
-8. Implement the real shadow-mode candidate runner and state comparison.
-9. Implement and deploy a target contract whose upgrade entry point is governed by this Manager; verify the live WASM switch and any required storage migration.
-10. Implement M-of-N verifier attestations.
-11. Implement funded decoy and canary procedures.
-12. Deploy and initialize contracts to testnet.
-13. Deploy the updated contracts and verify the dashboard's RPC reads, actions, and Testnet Explorer links.
-14. Add event ingestion and history to the dashboard if the demo requires a transaction timeline.
-15. Run and maintain the GitHub Actions workflow; add dashboard smoke checks and preserve antibody replay results.
-16. Document a complete demo with reproducible Testnet accounts and reset instructions.
+1. Phase 1 CI is verified (15 Guard, 4 wallet, 5 Upgrade Manager, and 3 antibody tests passed). Implement the bot-wallet upgrade target in a separate Phase 2 PR.
+2. Add Guard warm-up expiry and storage TTL boundary tests, then add a hard warm-up bound with aligned recipient TTL.
+3. Keep the bot-wallet authorization and Upgrade Manager suites in CI as regression gates; verify live Testnet wallet payments separately.
+4. Add candidate-WASM antibody replay and implement a real shadow runner with decision comparisons.
+5. Deploy and initialize contracts on Testnet, then verify dashboard reads/actions and record transaction evidence.
+6. Document a reproducible demo and reset flow after the live behavior is verified.
 
 <!-- CANARYFUSE_STATUS_WATCH_START -->
 ## Automatically refreshed code snapshot
