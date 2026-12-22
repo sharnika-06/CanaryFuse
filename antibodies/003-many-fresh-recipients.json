@@ -10,6 +10,7 @@
     {"bot":"bot-5","recipient":"fresh-5","amount":20},
     {"bot":"bot-6","recipient":"fresh-6","amount":20}
   ],
-  "expected": "Fleet new-recipient budget is capped at $100"
+  "expected_accepted": 5,
+  "expected_total": 100
 }
 

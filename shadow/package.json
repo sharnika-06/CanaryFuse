@@ -1,0 +1,7 @@
+{
+  "name": "canaryfuse-shadow",
+  "private": true,
+  "version": "0.1.0",
+  "scripts": { "start": "node live.js", "test": "node --test" },
+  "dependencies": { "@stellar/stellar-sdk": "17.5.0" }
+}

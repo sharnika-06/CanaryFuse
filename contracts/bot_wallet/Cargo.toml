@@ -11,5 +11,10 @@ crate-type = ["cdylib", "rlib"]
 soroban-sdk = { workspace = true }
 
 [dev-dependencies]
-soroban-sdk = { workspace = true }
+soroban-sdk = { workspace = true, features = ["testutils"] }
+canary_guard = { path = "../guard" }
+canary_upgrade_manager = { path = "../upgrade_manager" }
+canary_rulebook = { path = "../rulebook" }
+canary_policy_observer = { path = "../policy_observer" }
+serde_json = "1"
 

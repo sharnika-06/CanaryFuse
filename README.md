@@ -1,5 +1,7 @@
 # CanaryFuse
 
+> **Prototype:** The upgrade, antibody, shadow, deployment, and dashboard workflows below describe the intended design, not completed protections. Do not use this project to safeguard real funds. See [status.md](status.md) for current progress and limitations.
+
 **A shared safety layer for fleets of AI spending agents on Stellar (Soroban).**
 
 > AI agents spend money in bursts, so we gave a fleet of them one shared budget they can't overspend, a panic button that can only make things safer, and an upgrade path where every past attack becomes a test the next version must pass.

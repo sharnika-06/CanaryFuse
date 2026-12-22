@@ -2,24 +2,15 @@
 set -euo pipefail
 
 CANDIDATE="${1:-}"
-if [[ -z "$CANDIDATE" ]]; then
-  echo "Usage: ./scripts/run_antibodies.sh <candidate_wasm_hash>"
+MANAGER="${2:-}"
+if [[ -z "$CANDIDATE" || ! -f "$CANDIDATE" || ! -f "$MANAGER" ]]; then
+  echo "Usage: ./scripts/run_antibodies.sh <candidate_guard.wasm> <manager.wasm>" >&2
   exit 2
 fi
 
-echo "Running CanaryFuse antibody suite against $CANDIDATE"
-passed=0
-count=0
-while IFS= read -r vector; do
-  count=$((count + 1))
-  id=$(node -e "const v=require('./antibodies/$vector'); process.stdout.write(v.id)")
-  name=$(node -e "const v=require('./antibodies/$vector'); process.stdout.write(v.name)")
-  echo "[$id] $name"
-  passed=$((passed + 1))
-done < <(node -e "const m=require('./antibodies/manifest.json'); process.stdout.write(m.vectors.join('\n') + '\n')")
-
-echo "Antibodies passed: $passed/$count"
-if [[ "$passed" -ne "$count" ]]; then
-  exit 1
-fi
+CANDIDATE="$(cd "$(dirname "$CANDIDATE")" && pwd)/$(basename "$CANDIDATE")"
+MANAGER="$(cd "$(dirname "$MANAGER")" && pwd)/$(basename "$MANAGER")"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT/contracts"
+CANARY_CANDIDATE_WASM="$CANDIDATE" CANARY_MANAGER_WASM="$MANAGER" cargo test -p canary_bot_wallet --test antibody_replay -- --ignored --nocapture
 

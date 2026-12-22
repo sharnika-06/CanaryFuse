@@ -1,0 +1,224 @@
+#![no_std]
+
+use soroban_sdk::{contract, contracterror, contractevent, contractimpl, contracttype, Address, BytesN, Env, Executable, IntoVal, Symbol, Val, Vec};
+
+#[contracterror]
+#[derive(Copy, Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
+#[repr(u32)]
+pub enum Error { InvalidAmount = 1, RouterHashMismatch = 2, CandidateHashMismatch = 3, InvalidBaseline = 4,
+    WalletHashMismatch = 5, RequestNotFound = 6, RequestMismatch = 7, RequestNotFinal = 8,
+    ShadowCallFailed = 9, ShadowSandboxFailed = 10, RunAlreadyStarted = 11, RunNotStarted = 12,
+    RequestAlreadyConsumed = 13, BaselineChanged = 14, CounterOverflow = 15,
+    ShadowDenyDeny = 100, ShadowAllowAllow = 103 }
+
+// Mirrors the pinned wallet's contract value; the executable check is essential.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RegisteredPayment {
+    pub recipient: Address,
+    pub amount: i128,
+    pub registered_at: u32,
+    pub consumed: bool,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct IndexedPayment {
+    pub request_id: BytesN<32>,
+    pub request: RegisteredPayment,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CoverageRun {
+    pub controller: Address,
+    pub sandbox: Address,
+    pub sandbox_hash: BytesN<32>,
+    pub wallet: Address,
+    pub wallet_hash: BytesN<32>,
+    pub router: Address,
+    pub router_hash: BytesN<32>,
+    pub baseline: Address,
+    pub baseline_hash: BytesN<32>,
+    pub candidate: Address,
+    pub candidate_hash: BytesN<32>,
+    pub started_at: u32,
+    pub next_sequence: u64,
+    pub regressions: u64,
+}
+
+#[contracttype]
+enum Key { Run }
+
+#[contractevent(topics = ["canary", "shadow"])]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ShadowObserved {
+    #[topic]
+    pub sequence: u64,
+    pub request_id: BytesN<32>,
+    pub wallet: Address,
+    pub wallet_hash: BytesN<32>,
+    pub router: Address,
+    pub router_hash: BytesN<32>,
+    pub baseline: Address,
+    pub baseline_hash: BytesN<32>,
+    pub candidate: Address,
+    pub candidate_hash: BytesN<32>,
+    pub sandbox: Address,
+    pub sandbox_hash: BytesN<32>,
+    pub ledger: u32,
+    pub baseline_allow: bool,
+    pub candidate_allow: bool,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Observation {
+    pub ledger: u32,
+    pub router: Address,
+    pub baseline: Address,
+    pub baseline_hash: BytesN<32>,
+    pub candidate: Address,
+    pub candidate_hash: BytesN<32>,
+    pub baseline_allow: bool,
+    pub candidate_allow: bool,
+}
+
+fn isolated_decision(env: &Env, sandbox: &Address, target: Address, target_hash: BytesN<32>,
+    bot: Address, recipient: Address, amount: i128) -> Result<bool, Error> {
+    let args = (target, target_hash, bot, recipient, amount).into_val(env);
+    match env.try_invoke_contract::<(), Error>(sandbox, &Symbol::new(env, "shadow_sandbox"), args) {
+        Err(Ok(Error::ShadowDenyDeny)) => Ok(false),
+        Err(Ok(Error::ShadowAllowAllow)) => Ok(true),
+        _ => Err(Error::ShadowSandboxFailed),
+    }
+}
+
+#[contract]
+pub struct PolicyObserver;
+
+#[contractimpl]
+impl PolicyObserver {
+    // One immutable run per observer instance; all indices are processed from one.
+    pub fn begin_run(env: Env, controller: Address, sandbox: Address, sandbox_hash: BytesN<32>, wallet: Address,
+        wallet_hash: BytesN<32>, router: Address, router_hash: BytesN<32>, candidate: Address,
+        candidate_hash: BytesN<32>) -> Result<(), Error> {
+        controller.require_auth();
+        if env.storage().instance().has(&Key::Run) { return Err(Error::RunAlreadyStarted); }
+        if sandbox == env.current_contract_address() || sandbox.executable() != Some(Executable::Wasm(sandbox_hash.clone())) { return Err(Error::ShadowSandboxFailed); }
+        if wallet.executable() != Some(Executable::Wasm(wallet_hash.clone())) { return Err(Error::WalletHashMismatch); }
+        if router.executable() != Some(Executable::Wasm(router_hash.clone())) { return Err(Error::RouterHashMismatch); }
+        if candidate.executable() != Some(Executable::Wasm(candidate_hash.clone())) { return Err(Error::CandidateHashMismatch); }
+        let wallet_router = env.invoke_contract::<Address>(&wallet, &Symbol::new(&env, "get_rulebook"), ().into_val(&env));
+        if wallet_router != router { return Err(Error::RequestMismatch); }
+        let baseline = env.invoke_contract::<Address>(&router, &Symbol::new(&env, "policy"), ().into_val(&env));
+        let baseline_hash = match baseline.executable() { Some(Executable::Wasm(hash)) => hash, _ => return Err(Error::InvalidBaseline) };
+        let run = CoverageRun { controller, sandbox, sandbox_hash, wallet, wallet_hash, router, router_hash,
+            baseline, baseline_hash, candidate, candidate_hash, started_at: env.ledger().sequence(), next_sequence: 1, regressions: 0 };
+        env.storage().instance().set(&Key::Run, &run);
+        env.storage().instance().extend_ttl(100_000, 100_000);
+        Ok(())
+    }
+
+    pub fn get_run(env: Env) -> Option<CoverageRun> { env.storage().instance().get(&Key::Run) }
+
+    pub fn record_next(env: Env) -> Result<(bool, bool), Error> {
+        let mut run = env.storage().instance().get::<Key, CoverageRun>(&Key::Run).ok_or(Error::RunNotStarted)?;
+        let indexed = Self::verify_request_at(env.clone(), run.wallet.clone(), run.wallet_hash.clone(), run.next_sequence)?;
+        if indexed.request.consumed { return Err(Error::RequestAlreadyConsumed); }
+        if run.router.executable() != Some(Executable::Wasm(run.router_hash.clone())) { return Err(Error::RouterHashMismatch); }
+        let baseline = env.invoke_contract::<Address>(&run.router, &Symbol::new(&env, "policy"), ().into_val(&env));
+        if baseline != run.baseline || baseline.executable() != Some(Executable::Wasm(run.baseline_hash.clone())) { return Err(Error::BaselineChanged); }
+        let decisions = Self::observe_request_at(env.clone(), run.sandbox.clone(), run.sandbox_hash.clone(), run.wallet.clone(), run.wallet_hash.clone(),
+            run.router.clone(), run.router_hash.clone(), run.candidate.clone(), run.candidate_hash.clone(), run.next_sequence)?;
+        run.next_sequence = run.next_sequence.checked_add(1).ok_or(Error::CounterOverflow)?;
+        if !decisions.0 && decisions.1 { run.regressions = run.regressions.checked_add(1).ok_or(Error::CounterOverflow)?; }
+        env.storage().instance().set(&Key::Run, &run);
+        env.storage().instance().extend_ttl(100_000, 100_000);
+        Ok(decisions)
+    }
+
+    pub fn observe_request_at(env: Env, sandbox: Address, sandbox_hash: BytesN<32>, wallet: Address,
+        wallet_hash: BytesN<32>, router: Address, router_hash: BytesN<32>, candidate: Address,
+        candidate_hash: BytesN<32>, sequence: u64) -> Result<(bool, bool), Error> {
+        let indexed = Self::verify_request_at(env.clone(), wallet.clone(), wallet_hash.clone(), sequence)?;
+        let wallet_router = env.invoke_contract::<Address>(&wallet, &Symbol::new(&env, "get_rulebook"), ().into_val(&env));
+        if wallet_router != router { return Err(Error::RequestMismatch); }
+        if router.executable() != Some(Executable::Wasm(router_hash.clone())) { return Err(Error::RouterHashMismatch); }
+        let baseline = env.invoke_contract::<Address>(&router, &Symbol::new(&env, "policy"), ().into_val(&env));
+        let baseline_hash = match baseline.executable() { Some(Executable::Wasm(hash)) => hash, _ => return Err(Error::InvalidBaseline) };
+        let (baseline_allow, candidate_allow) = Self::isolated_compare(env.clone(), sandbox.clone(), sandbox_hash.clone(),
+            router.clone(), router_hash.clone(), candidate.clone(), candidate_hash.clone(), wallet.clone(),
+            indexed.request.recipient, indexed.request.amount)?;
+        let result = ShadowObserved { sequence, request_id: indexed.request_id, wallet, wallet_hash, router, router_hash, baseline, baseline_hash,
+            candidate, candidate_hash, sandbox, sandbox_hash, ledger: env.ledger().sequence(), baseline_allow, candidate_allow };
+        result.publish(&env);
+        Ok((baseline_allow, candidate_allow))
+    }
+
+    // This frame must fail so the host rolls back all writes made by the policy.
+    pub fn shadow_sandbox(env: Env, target: Address, target_hash: BytesN<32>, bot: Address,
+        recipient: Address, amount: i128) -> Result<(), Error> {
+        if amount <= 0 { return Err(Error::InvalidAmount); }
+        if target.executable() != Some(Executable::Wasm(target_hash)) { return Err(Error::ShadowSandboxFailed); }
+        let args: Vec<Val> = (bot, recipient, amount).into_val(&env);
+        let decision = match env.try_invoke_contract::<bool, Error>(&target, &Symbol::new(&env, "allows"), args) {
+            Ok(Ok(value)) => value, _ => return Err(Error::ShadowCallFailed),
+        };
+        Err(if decision { Error::ShadowAllowAllow } else { Error::ShadowDenyDeny })
+    }
+
+    pub fn isolated_compare(env: Env, sandbox: Address, sandbox_hash: BytesN<32>, router: Address, router_hash: BytesN<32>, candidate: Address,
+        candidate_hash: BytesN<32>, bot: Address, recipient: Address, amount: i128) -> Result<(bool, bool), Error> {
+        let current = env.current_contract_address();
+        if sandbox == current || sandbox.executable() != Some(Executable::Wasm(sandbox_hash)) { return Err(Error::ShadowSandboxFailed); }
+        if amount <= 0 { return Err(Error::InvalidAmount); }
+        if router.executable() != Some(Executable::Wasm(router_hash.clone())) { return Err(Error::RouterHashMismatch); }
+        if candidate.executable() != Some(Executable::Wasm(candidate_hash.clone())) { return Err(Error::CandidateHashMismatch); }
+        let baseline = isolated_decision(&env, &sandbox, router, router_hash, bot.clone(), recipient.clone(), amount)?;
+        let proposed = isolated_decision(&env, &sandbox, candidate, candidate_hash, bot, recipient, amount)?;
+        Ok((baseline, proposed))
+    }
+
+    pub fn verify_request_at(env: Env, wallet: Address, wallet_hash: BytesN<32>, sequence: u64) -> Result<IndexedPayment, Error> {
+        if wallet.executable() != Some(Executable::Wasm(wallet_hash.clone())) { return Err(Error::WalletHashMismatch); }
+        let count = env.invoke_contract::<u64>(&wallet, &Symbol::new(&env, "request_count"), ().into_val(&env));
+        if sequence == 0 || sequence > count { return Err(Error::RequestNotFound); }
+        let request_id = env.invoke_contract::<Option<BytesN<32>>>(&wallet, &Symbol::new(&env, "request_at"), (sequence,).into_val(&env))
+            .ok_or(Error::RequestNotFound)?;
+        let request = env.invoke_contract::<Option<RegisteredPayment>>(&wallet, &Symbol::new(&env, "get_request"), (request_id.clone(),).into_val(&env))
+            .ok_or(Error::RequestNotFound)?;
+        if wallet.executable() != Some(Executable::Wasm(wallet_hash)) { return Err(Error::WalletHashMismatch); }
+        if request.registered_at >= env.ledger().sequence() { return Err(Error::RequestNotFinal); }
+        Ok(IndexedPayment { request_id, request })
+    }
+
+    // Verifies one previously committed registration, not feed completeness or a shadow run.
+    pub fn verify_request(env: Env, wallet: Address, wallet_hash: BytesN<32>, request_id: BytesN<32>,
+        recipient: Address, amount: i128) -> Result<RegisteredPayment, Error> {
+        if amount <= 0 || request_id == BytesN::from_array(&env, &[0; 32]) { return Err(Error::InvalidAmount); }
+        if wallet.executable() != Some(Executable::Wasm(wallet_hash.clone())) { return Err(Error::WalletHashMismatch); }
+        let request = env.invoke_contract::<Option<RegisteredPayment>>(&wallet, &Symbol::new(&env, "get_request"), (request_id,).into_val(&env))
+            .ok_or(Error::RequestNotFound)?;
+        if wallet.executable() != Some(Executable::Wasm(wallet_hash)) { return Err(Error::WalletHashMismatch); }
+        if request.recipient != recipient || request.amount != amount { return Err(Error::RequestMismatch); }
+        if request.registered_at >= env.ledger().sequence() { return Err(Error::RequestNotFinal); }
+        Ok(request)
+    }
+
+    // Invoke only via simulation for advisory comparisons; never authorizes payment.
+    pub fn compare(env: Env, router: Address, router_hash: BytesN<32>, candidate: Address,
+        candidate_hash: BytesN<32>, bot: Address, recipient: Address, amount: i128) -> Result<Observation, Error> {
+        if amount <= 0 { return Err(Error::InvalidAmount); }
+        if router.executable() != Some(Executable::Wasm(router_hash.clone())) { return Err(Error::RouterHashMismatch); }
+        let baseline = env.invoke_contract::<Address>(&router, &Symbol::new(&env, "policy"), ().into_val(&env));
+        let baseline_hash = match baseline.executable() { Some(Executable::Wasm(hash)) => hash, _ => return Err(Error::InvalidBaseline) };
+        if router.executable() != Some(Executable::Wasm(router_hash)) { return Err(Error::RouterHashMismatch); }
+        let args: Vec<Val> = (bot, recipient, amount).into_val(&env);
+        let baseline_allow = env.invoke_contract::<bool>(&router, &Symbol::new(&env, "allows"), args.clone());
+        if candidate.executable() != Some(Executable::Wasm(candidate_hash.clone())) { return Err(Error::CandidateHashMismatch); }
+        let candidate_allow = env.invoke_contract::<bool>(&candidate, &Symbol::new(&env, "allows"), args);
+        Ok(Observation { ledger: env.ledger().sequence(), router, baseline, baseline_hash,
+            candidate, candidate_hash, baseline_allow, candidate_allow })
+    }
+}

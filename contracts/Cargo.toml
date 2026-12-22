@@ -3,9 +3,14 @@ members = [
     "guard",
     "bot_wallet",
     "upgrade_manager",
+    "rulebook",
+    "policy_observer",
 ]
 resolver = "2"
 
 [workspace.dependencies]
-soroban-sdk = "=22.0.7"
+soroban-sdk = "=30.1.0"
+
+[profile.release]
+overflow-checks = true
 
