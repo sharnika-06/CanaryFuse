@@ -1,6 +1,7 @@
 #![no_std]
 
 use soroban_sdk::{contract, contracterror, contractevent, contractimpl, contracttype, Address, BytesN, Env, Executable, IntoVal, Symbol, Val, Vec};
+use soroban_sdk::xdr::ToXdr;
 
 #[contracterror]
 #[derive(Copy, Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
@@ -8,7 +9,8 @@ use soroban_sdk::{contract, contracterror, contractevent, contractimpl, contract
 pub enum Error { InvalidAmount = 1, RouterHashMismatch = 2, CandidateHashMismatch = 3, InvalidBaseline = 4,
     WalletHashMismatch = 5, RequestNotFound = 6, RequestMismatch = 7, RequestNotFinal = 8,
     ShadowCallFailed = 9, ShadowSandboxFailed = 10, RunAlreadyStarted = 11, RunNotStarted = 12,
-    RequestAlreadyConsumed = 13, BaselineChanged = 14, CounterOverflow = 15,
+    RequestAlreadyConsumed = 13, BaselineChanged = 14, CounterOverflow = 15, RequestObservationLate = 16,
+    AntibodyAssertionFailed = 17, InvalidAntibodySuite = 18,
     ShadowDenyDeny = 100, ShadowAllowAllow = 103 }
 
 // Mirrors the pinned wallet's contract value; the executable check is essential.
@@ -43,6 +45,8 @@ pub struct CoverageRun {
     pub candidate: Address,
     pub candidate_hash: BytesN<32>,
     pub started_at: u32,
+    pub cutoff: u64,
+    pub last_observed_at: u32,
     pub next_sequence: u64,
     pub regressions: u64,
 }
@@ -70,6 +74,27 @@ pub struct ShadowObserved {
     pub baseline_allow: bool,
     pub candidate_allow: bool,
 }
+
+#[contractevent(topics = ["canary", "antibody"])]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AntibodyPassed {
+    pub candidate: Address,
+    pub candidate_hash: BytesN<32>,
+    pub sandbox: Address,
+    pub sandbox_hash: BytesN<32>,
+    pub bot: Address,
+    pub recipient: Address,
+    pub amount: i128,
+    pub expected: bool,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AntibodyCase { pub bot: Address, pub recipient: Address, pub amount: i128, pub expected: bool }
+
+#[contractevent(topics = ["canary", "suite"])]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AntibodySuitePassed { pub suite: BytesN<32>, pub candidate: Address, pub candidate_hash: BytesN<32>, pub cases: u32 }
 
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -99,6 +124,32 @@ pub struct PolicyObserver;
 
 #[contractimpl]
 impl PolicyObserver {
+    // The suite hash is SHA-256 of the SDK XDR encoding of the ordered case vector.
+    pub fn assert_suite(env: Env, sandbox: Address, sandbox_hash: BytesN<32>, candidate: Address,
+        candidate_hash: BytesN<32>, suite: BytesN<32>, cases: Vec<AntibodyCase>) -> Result<(), Error> {
+        if cases.is_empty() || cases.len() > 16 { return Err(Error::InvalidAntibodySuite); }
+        let actual_hash: BytesN<32> = env.crypto().sha256(&cases.clone().to_xdr(&env)).into();
+        if actual_hash != suite { return Err(Error::InvalidAntibodySuite); }
+        for case in cases.iter() {
+            Self::assert_candidate(env.clone(), sandbox.clone(), sandbox_hash.clone(), candidate.clone(), candidate_hash.clone(),
+                case.bot, case.recipient, case.amount, case.expected)?;
+        }
+        AntibodySuitePassed { suite, candidate, candidate_hash, cases: cases.len() }.publish(&env);
+        Ok(())
+    }
+
+    // Checks one supplied case, not the completeness of an antibody suite.
+    pub fn assert_candidate(env: Env, sandbox: Address, sandbox_hash: BytesN<32>, candidate: Address,
+        candidate_hash: BytesN<32>, bot: Address, recipient: Address, amount: i128, expected: bool) -> Result<(), Error> {
+        if amount <= 0 { return Err(Error::InvalidAmount); }
+        if sandbox == env.current_contract_address() || sandbox.executable() != Some(Executable::Wasm(sandbox_hash.clone())) { return Err(Error::ShadowSandboxFailed); }
+        if candidate.executable() != Some(Executable::Wasm(candidate_hash.clone())) { return Err(Error::CandidateHashMismatch); }
+        let actual = isolated_decision(&env, &sandbox, candidate.clone(), candidate_hash.clone(), bot.clone(), recipient.clone(), amount)?;
+        if actual != expected { return Err(Error::AntibodyAssertionFailed); }
+        AntibodyPassed { candidate, candidate_hash, sandbox, sandbox_hash, bot, recipient, amount, expected }.publish(&env);
+        Ok(())
+    }
+
     // One immutable run per observer instance; all indices are processed from one.
     pub fn begin_run(env: Env, controller: Address, sandbox: Address, sandbox_hash: BytesN<32>, wallet: Address,
         wallet_hash: BytesN<32>, router: Address, router_hash: BytesN<32>, candidate: Address,
@@ -113,8 +164,10 @@ impl PolicyObserver {
         if wallet_router != router { return Err(Error::RequestMismatch); }
         let baseline = env.invoke_contract::<Address>(&router, &Symbol::new(&env, "policy"), ().into_val(&env));
         let baseline_hash = match baseline.executable() { Some(Executable::Wasm(hash)) => hash, _ => return Err(Error::InvalidBaseline) };
+        let cutoff = env.invoke_contract::<u64>(&wallet, &Symbol::new(&env, "retired_through"), ().into_val(&env));
+        let next_sequence = cutoff.checked_add(1).ok_or(Error::CounterOverflow)?;
         let run = CoverageRun { controller, sandbox, sandbox_hash, wallet, wallet_hash, router, router_hash,
-            baseline, baseline_hash, candidate, candidate_hash, started_at: env.ledger().sequence(), next_sequence: 1, regressions: 0 };
+            baseline, baseline_hash, candidate, candidate_hash, started_at: env.ledger().sequence(), cutoff, last_observed_at: 0, next_sequence, regressions: 0 };
         env.storage().instance().set(&Key::Run, &run);
         env.storage().instance().extend_ttl(100_000, 100_000);
         Ok(())
@@ -125,13 +178,18 @@ impl PolicyObserver {
     pub fn record_next(env: Env) -> Result<(bool, bool), Error> {
         let mut run = env.storage().instance().get::<Key, CoverageRun>(&Key::Run).ok_or(Error::RunNotStarted)?;
         let indexed = Self::verify_request_at(env.clone(), run.wallet.clone(), run.wallet_hash.clone(), run.next_sequence)?;
-        if indexed.request.consumed { return Err(Error::RequestAlreadyConsumed); }
+        if indexed.request.consumed {
+            let cancelled = env.invoke_contract::<bool>(&run.wallet, &Symbol::new(&env, "is_cancelled"), (indexed.request_id.clone(),).into_val(&env));
+            if !cancelled { return Err(Error::RequestAlreadyConsumed); }
+        }
+        if env.ledger().sequence() - indexed.request.registered_at > 360 { return Err(Error::RequestObservationLate); }
         if run.router.executable() != Some(Executable::Wasm(run.router_hash.clone())) { return Err(Error::RouterHashMismatch); }
         let baseline = env.invoke_contract::<Address>(&run.router, &Symbol::new(&env, "policy"), ().into_val(&env));
         if baseline != run.baseline || baseline.executable() != Some(Executable::Wasm(run.baseline_hash.clone())) { return Err(Error::BaselineChanged); }
         let decisions = Self::observe_request_at(env.clone(), run.sandbox.clone(), run.sandbox_hash.clone(), run.wallet.clone(), run.wallet_hash.clone(),
             run.router.clone(), run.router_hash.clone(), run.candidate.clone(), run.candidate_hash.clone(), run.next_sequence)?;
         run.next_sequence = run.next_sequence.checked_add(1).ok_or(Error::CounterOverflow)?;
+        run.last_observed_at = env.ledger().sequence();
         if !decisions.0 && decisions.1 { run.regressions = run.regressions.checked_add(1).ok_or(Error::CounterOverflow)?; }
         env.storage().instance().set(&Key::Run, &run);
         env.storage().instance().extend_ttl(100_000, 100_000);

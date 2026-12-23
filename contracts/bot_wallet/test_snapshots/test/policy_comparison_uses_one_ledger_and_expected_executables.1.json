@@ -546,6 +546,18 @@
                       "key": {
                         "vec": [
                           {
+                            "symbol": "RetiredThrough"
+                          }
+                        ]
+                      },
+                      "val": {
+                        "u64": "0"
+                      }
+                    },
+                    {
+                      "key": {
+                        "vec": [
+                          {
                             "symbol": "Rulebook"
                           }
                         ]

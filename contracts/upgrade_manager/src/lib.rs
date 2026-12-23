@@ -32,12 +32,20 @@ pub struct ManagedWallet { pub wallet: Address, pub hash: BytesN<32> }
 
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WalletCutoff { pub wallet: Address, pub cutoff: u64 }
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WalletEvidence {
     pub wallet: Address,
     pub observer: Address,
     pub observer_hash: BytesN<32>,
     pub sandbox_hash: BytesN<32>,
 }
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AntibodyCase { pub bot: Address, pub recipient: Address, pub amount: i128, pub expected: bool }
 
 // Contract value returned by the pinned policy observer.
 #[contracttype]
@@ -55,6 +63,8 @@ pub struct CoverageRun {
     pub candidate: Address,
     pub candidate_hash: BytesN<32>,
     pub started_at: u32,
+    pub cutoff: u64,
+    pub last_observed_at: u32,
     pub next_sequence: u64,
     pub regressions: u64,
 }
@@ -73,6 +83,7 @@ pub struct Proposal {
     pub revision: u32,
     pub antibody_evidence: BytesN<32>,
     pub shadow_evidence: BytesN<32>,
+    pub cutoffs: Vec<WalletCutoff>,
 }
 
 #[contracttype]
@@ -113,13 +124,17 @@ fn check_coverage_inner(env: &Env, verifier: &Address, candidate: BytesN<32>, ob
     let proposal = env.storage().instance().get::<Key, Proposal>(&Key::Proposal(candidate.clone())).ok_or(Error::UnknownProposal)?;
     if observer.executable() != Some(Executable::Wasm(observer_hash)) { return Err(Error::InvalidCoverage); }
     let run = env.invoke_contract::<Option<CoverageRun>>(&observer, &Symbol::new(env, "get_run"), ().into_val(env)).ok_or(Error::InvalidCoverage)?;
+    let bound = proposal.cutoffs.iter().find(|item| item.wallet == wallet).ok_or(Error::InvalidCoverage)?;
+    let current_cutoff = env.invoke_contract::<u64>(&wallet, &Symbol::new(env, "retired_through"), ().into_val(env));
     if run.controller != *verifier || run.wallet != wallet || run.wallet_hash != wallet_hash ||
         wallet.executable() != Some(Executable::Wasm(wallet_hash)) ||
         run.sandbox_hash != sandbox_hash || run.sandbox.executable() != Some(Executable::Wasm(sandbox_hash)) ||
         run.router != proposal.target || run.router.executable() != Some(Executable::Wasm(run.router_hash.clone())) ||
         run.candidate != proposal.policy || run.candidate_hash != candidate ||
         run.candidate.executable() != Some(Executable::Wasm(candidate)) || run.started_at <= proposal.proposed_at ||
-        run.next_sequence <= 1 || run.regressions != 0 { return Err(Error::InvalidCoverage); }
+        run.cutoff != bound.cutoff || current_cutoff != bound.cutoff ||
+        run.next_sequence <= run.cutoff.saturating_add(1) || run.regressions != 0 || run.last_observed_at == 0 ||
+        run.last_observed_at > env.ledger().sequence() || env.ledger().sequence() - run.last_observed_at > 360 { return Err(Error::InvalidCoverage); }
     let baseline = env.invoke_contract::<Address>(&run.router, &Symbol::new(env, "policy"), ().into_val(env));
     if baseline != run.baseline || baseline.executable() != Some(Executable::Wasm(run.baseline_hash)) { return Err(Error::InvalidCoverage); }
     let count = env.invoke_contract::<u64>(&wallet, &Symbol::new(env, "request_count"), ().into_val(env));
@@ -127,11 +142,27 @@ fn check_coverage_inner(env: &Env, verifier: &Address, candidate: BytesN<32>, ob
     let suite = env.storage().instance().get::<Key, BytesN<32>>(&Key::Suite).ok_or(Error::Unauthorized)?;
     let revision = env.storage().instance().get::<Key, u32>(&Key::Revision).ok_or(Error::Unauthorized)?;
     if proposal.suite != suite || proposal.revision != revision { return Err(Error::InvalidCoverage); }
-    Ok(count)
+    count.checked_sub(bound.cutoff).ok_or(Error::InvalidCoverage)
 }
 
 #[contractimpl]
 impl UpgradeManagerContract {
+    // Runs the proposal's hashed policy-case vector; does not attest the complete antibody system.
+    pub fn check_antibodies(env: Env, candidate: BytesN<32>, observer: Address, observer_hash: BytesN<32>,
+        sandbox: Address, sandbox_hash: BytesN<32>, cases: Vec<AntibodyCase>) -> Result<(), Error> {
+        let verifier = env.storage().instance().get::<Key, Address>(&Key::Verifier).ok_or(Error::Unauthorized)?;
+        verifier.require_auth();
+        let proposal = env.storage().instance().get::<Key, Proposal>(&Key::Proposal(candidate.clone())).ok_or(Error::UnknownProposal)?;
+        if observer.executable() != Some(Executable::Wasm(observer_hash)) ||
+            proposal.policy.executable() != Some(Executable::Wasm(candidate.clone())) { return Err(Error::InvalidEvidence); }
+        let suite = env.storage().instance().get::<Key, BytesN<32>>(&Key::Suite).ok_or(Error::Unauthorized)?;
+        let revision = env.storage().instance().get::<Key, u32>(&Key::Revision).ok_or(Error::Unauthorized)?;
+        if proposal.suite != suite || proposal.revision != revision { return Err(Error::AntibodiesFailed); }
+        env.invoke_contract::<()>(&observer, &Symbol::new(&env, "assert_suite"),
+            (sandbox, sandbox_hash, proposal.policy, candidate, suite, cases).into_val(&env));
+        Ok(())
+    }
+
     pub fn register_wallet(env: Env, wallet: Address, hash: BytesN<32>) -> Result<(), Error> {
         let owner = env.storage().instance().get::<Key, Address>(&Key::Owner).ok_or(Error::Unauthorized)?;
         owner.require_auth();
@@ -165,6 +196,8 @@ impl UpgradeManagerContract {
         verifier.require_auth();
         let wallets = env.storage().instance().get::<Key, Vec<ManagedWallet>>(&Key::Wallets).ok_or(Error::Unauthorized)?;
         if wallets.is_empty() || wallets.len() != evidence.len() { return Err(Error::InvalidCoverage); }
+        let proposal = env.storage().instance().get::<Key, Proposal>(&Key::Proposal(candidate.clone())).ok_or(Error::UnknownProposal)?;
+        if proposal.cutoffs.len() != wallets.len() { return Err(Error::InvalidCoverage); }
         let mut total = 0u64;
         for index in 0..wallets.len() {
             let registered = wallets.get(index).ok_or(Error::InvalidCoverage)?;
@@ -223,6 +256,15 @@ impl UpgradeManagerContract {
         let execute_after = now.checked_add(timelock_ledgers).ok_or(Error::InvalidTimelock)?;
         let suite = env.storage().instance().get::<Key, BytesN<32>>(&Key::Suite).ok_or(Error::Unauthorized)?;
         let revision = env.storage().instance().get::<Key, u32>(&Key::Revision).ok_or(Error::Unauthorized)?;
+        let wallets = env.storage().instance().get::<Key, Vec<ManagedWallet>>(&Key::Wallets).ok_or(Error::Unauthorized)?;
+        let mut cutoffs = Vec::<WalletCutoff>::new(&env);
+        for registered in wallets.iter() {
+            if registered.wallet.executable() != Some(Executable::Wasm(registered.hash)) { return Err(Error::InvalidCoverage); }
+            let cutoff = env.invoke_contract::<u64>(&registered.wallet, &Symbol::new(&env, "retired_through"), ().into_val(&env));
+            let count = env.invoke_contract::<u64>(&registered.wallet, &Symbol::new(&env, "request_count"), ().into_val(&env));
+            if cutoff != count { return Err(Error::InvalidCoverage); }
+            cutoffs.push_back(WalletCutoff { wallet: registered.wallet, cutoff });
+        }
         env.storage().instance().set(
             &Key::Proposal(candidate.clone()),
             &Proposal {
@@ -237,6 +279,7 @@ impl UpgradeManagerContract {
                 revision,
                 antibody_evidence: BytesN::from_array(&env, &[0; 32]),
                 shadow_evidence: BytesN::from_array(&env, &[0; 32]),
+                cutoffs,
             },
         );
         env.storage().instance().extend_ttl(100_000, 100_000);

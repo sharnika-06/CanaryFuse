@@ -16,6 +16,7 @@ pub enum Error {
     RequestAlreadyRegistered = 5,
     RequestNotReady = 6,
     RequestCounterOverflow = 7,
+    InvalidCutoff = 8,
 }
 
 #[contracttype]
@@ -36,6 +37,17 @@ pub struct RequestRegistered {
     pub amount: i128,
 }
 
+#[contractevent(topics = ["canary", "cancel"])]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RequestCancelled {
+    #[topic]
+    pub request_id: BytesN<32>,
+}
+
+#[contractevent(topics = ["canary", "retire"])]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RequestsRetired { pub through: u64 }
+
 #[contractevent(topics = ["canary", "payment"])]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PaymentExecuted {
@@ -55,6 +67,7 @@ mod test {
     use canary_policy_observer::{Error as ObserverError, PolicyObserver, PolicyObserverClient};
     use soroban_sdk::testutils::{Address as _, Events as _, Ledger as _, MockAuth, MockAuthInvoke};
     use soroban_sdk::Event as _;
+    use soroban_sdk::xdr::ToXdr as _;
 
     #[contract]
     struct TestPolicy;
@@ -135,6 +148,33 @@ mod test {
         assert_eq!(observer.isolated_compare(&sandbox_id, &sandbox_hash, &router, &router_hash, &candidate, &candidate_hash, &wallet_id, &owner, &5), (true, true));
         assert_eq!(StatefulPolicyClient::new(&env, &baseline).count(), 0);
         assert_eq!(StatefulPolicyClient::new(&env, &candidate).count(), 0);
+        observer.assert_candidate(&sandbox_id, &sandbox_hash, &candidate, &candidate_hash, &wallet_id, &owner, &5, &true);
+        let antibody_event = canary_policy_observer::AntibodyPassed { candidate: candidate.clone(), candidate_hash: candidate_hash.clone(),
+            sandbox: sandbox_id.clone(), sandbox_hash: sandbox_hash.clone(), bot: wallet_id.clone(), recipient: owner.clone(), amount: 5, expected: true };
+        assert!(env.events().all().filter_by_contract(&observer_id).events().contains(&antibody_event.to_xdr(&env, &observer_id)));
+        assert_eq!(StatefulPolicyClient::new(&env, &candidate).count(), 0);
+        assert_eq!(observer.try_assert_candidate(&sandbox_id, &sandbox_hash, &candidate, &candidate_hash, &wallet_id, &owner, &5, &false), Err(Ok(ObserverError::AntibodyAssertionFailed)));
+        let cases = soroban_sdk::vec![&env,
+            canary_policy_observer::AntibodyCase { bot: wallet_id.clone(), recipient: owner.clone(), amount: 5, expected: true },
+            canary_policy_observer::AntibodyCase { bot: wallet_id.clone(), recipient: owner.clone(), amount: 11, expected: false }];
+        let suite: BytesN<32> = env.crypto().sha256(&cases.clone().to_xdr(&env)).into();
+        observer.assert_suite(&sandbox_id, &sandbox_hash, &candidate, &candidate_hash, &suite, &cases);
+        let passed = canary_policy_observer::AntibodySuitePassed { suite: suite.clone(), candidate: candidate.clone(), candidate_hash: candidate_hash.clone(), cases: 2 };
+        assert!(env.events().all().filter_by_contract(&observer_id).events().contains(&passed.to_xdr(&env, &observer_id)));
+        assert_eq!(StatefulPolicyClient::new(&env, &candidate).count(), 0);
+        assert_eq!(observer.try_assert_suite(&sandbox_id, &sandbox_hash, &candidate, &candidate_hash, &BytesN::from_array(&env, &[0; 32]), &cases), Err(Ok(ObserverError::InvalidAntibodySuite)));
+        let bad_cases = soroban_sdk::vec![&env, canary_policy_observer::AntibodyCase { bot: wallet_id.clone(), recipient: owner.clone(), amount: 5, expected: false }];
+        let bad_suite: BytesN<32> = env.crypto().sha256(&bad_cases.clone().to_xdr(&env)).into();
+        assert_eq!(observer.try_assert_suite(&sandbox_id, &sandbox_hash, &candidate, &candidate_hash, &bad_suite, &bad_cases), Err(Ok(ObserverError::AntibodyAssertionFailed)));
+        assert!(env.events().all().filter_by_contract(&observer_id).events().is_empty());
+        manager.set_suite(&suite);
+        manager.propose(&candidate_hash, &candidate, &360);
+        let manager_cases = soroban_sdk::vec![&env,
+            canary_upgrade_manager::AntibodyCase { bot: wallet_id.clone(), recipient: owner.clone(), amount: 5, expected: true },
+            canary_upgrade_manager::AntibodyCase { bot: wallet_id.clone(), recipient: owner.clone(), amount: 11, expected: false }];
+        manager.check_antibodies(&candidate_hash, &observer_id, &wasm_hash(&observer_id), &sandbox_id, &sandbox_hash, &manager_cases);
+        let missing_case = soroban_sdk::vec![&env, manager_cases.get(0).unwrap()];
+        assert!(manager.try_check_antibodies(&candidate_hash, &observer_id, &wasm_hash(&observer_id), &sandbox_id, &sandbox_hash, &missing_case).is_err());
         assert_eq!(observer.isolated_compare(&sandbox_id, &sandbox_hash, &router, &router_hash, &candidate, &candidate_hash, &wallet_id, &owner, &11), (false, false));
         let reads = env.register(ReadsBaselinePolicy, ());
         ReadsBaselinePolicyClient::new(&env, &reads).initialize(&baseline);
@@ -159,6 +199,7 @@ mod test {
         assert_eq!(observer.try_begin_run(&verifier, &sandbox_id, &sandbox_hash, &wallet_id, &wallet_hash, &router, &router_hash, &reads, &reads_hash), Err(Ok(ObserverError::RunAlreadyStarted)));
         let request_id = BytesN::from_array(&env, &[33; 32]);
         wallet.register_request(&owner, &5, &request_id);
+        wallet.cancel_request(&request_id);
         second_wallet.register_request(&owner, &5, &BytesN::from_array(&env, &[35; 32]));
         assert_eq!(observer.try_record_next(), Err(Ok(ObserverError::RequestNotFinal)));
         assert_eq!(observer.get_run().unwrap().next_sequence, 1);
@@ -178,23 +219,59 @@ mod test {
         assert_eq!(manager.try_check_all_coverage(&reads_hash, &evidence), Err(Ok(ManagerError::InvalidCoverage)));
         assert_eq!(second_observer.record_next(), (true, true));
         assert_eq!(manager.check_all_coverage(&reads_hash, &evidence), 2);
+        env.ledger().set_sequence_number(env.ledger().sequence() + 360);
+        assert_eq!(manager.check_all_coverage(&reads_hash, &evidence), 2);
+        env.ledger().set_sequence_number(env.ledger().sequence() + 1);
+        assert_eq!(manager.try_check_all_coverage(&reads_hash, &evidence), Err(Ok(ManagerError::InvalidCoverage)));
         let reversed = soroban_sdk::vec![&env, evidence.get(1).unwrap(), evidence.get(0).unwrap()];
         assert_eq!(manager.try_check_all_coverage(&reads_hash, &reversed), Err(Ok(ManagerError::InvalidCoverage)));
+        let late_wallet = env.register(BotWalletContract, ());
+        BotWalletContractClient::new(&env, &late_wallet).initialize(&owner, &owner, &owner, &router);
+        manager.register_wallet(&late_wallet, &wasm_hash(&late_wallet));
+        assert_eq!(manager.try_check_all_coverage(&reads_hash, &evidence), Err(Ok(ManagerError::InvalidCoverage)));
+        assert_eq!(manager.try_propose(&reads_hash, &reads, &360), Err(Ok(ManagerError::InvalidCoverage)));
+        wallet.retire_through(&1);
+        second_wallet.retire_through(&1);
+        manager.propose(&reads_hash, &reads, &360);
+        assert_eq!(manager.try_check_coverage(&reads_hash, &observer_id, &wasm_hash(&observer_id), &wallet_id, &wallet_hash, &sandbox_hash), Err(Ok(ManagerError::InvalidCoverage)));
+        env.ledger().set_sequence_number(env.ledger().sequence() + 1);
+        let recovery_id = env.register(PolicyObserver, ());
+        let recovery = PolicyObserverClient::new(&env, &recovery_id);
+        recovery.begin_run(&verifier, &sandbox_id, &sandbox_hash, &wallet_id, &wallet_hash, &router, &router_hash, &reads, &reads_hash);
+        assert_eq!(recovery.get_run().unwrap().next_sequence, 2);
         assert_eq!(manager.try_check_coverage(&reads_hash, &observer_id, &BytesN::from_array(&env, &[99; 32]), &wallet_id, &wallet_hash, &sandbox_hash), Err(Ok(ManagerError::InvalidCoverage)));
         assert_eq!(observer.try_record_next(), Err(Ok(ObserverError::RequestNotFound)));
         assert_eq!(StatefulPolicyClient::new(&env, &baseline).count(), 0);
         let second_id = BytesN::from_array(&env, &[34; 32]);
-        wallet.register_request(&owner, &11, &second_id);
+        wallet.register_request(&owner, &5, &second_id);
         assert_eq!(manager.try_check_all_coverage(&reads_hash, &evidence), Err(Ok(ManagerError::InvalidCoverage)));
         assert_eq!(manager.try_check_coverage(&reads_hash, &observer_id, &wasm_hash(&observer_id), &wallet_id, &wallet_hash, &sandbox_hash), Err(Ok(ManagerError::InvalidCoverage)));
+        env.ledger().set_sequence_number(env.ledger().sequence() + 360);
+        assert_eq!(observer.record_next(), (true, true));
+        assert_eq!(recovery.record_next(), (true, true));
+        assert_eq!(manager.check_coverage(&reads_hash, &recovery_id, &wasm_hash(&recovery_id), &wallet_id, &wallet_hash, &sandbox_hash), 1);
+        wallet.retire_through(&2);
+        assert_eq!(manager.try_check_coverage(&reads_hash, &recovery_id, &wasm_hash(&recovery_id), &wallet_id, &wallet_hash, &sandbox_hash), Err(Ok(ManagerError::InvalidCoverage)));
+        let regression_id = BytesN::from_array(&env, &[37; 32]);
+        wallet.register_request(&owner, &11, &regression_id);
         env.ledger().set_sequence_number(env.ledger().sequence() + 1);
         assert_eq!(observer.record_next(), (false, true));
+        assert_eq!(recovery.record_next(), (false, true));
+        assert_eq!(manager.try_check_coverage(&reads_hash, &recovery_id, &wasm_hash(&recovery_id), &wallet_id, &wallet_hash, &sandbox_hash), Err(Ok(ManagerError::InvalidCoverage)));
         let run = observer.get_run().unwrap();
-        assert_eq!(run.next_sequence, 3);
+        assert_eq!(run.next_sequence, 4);
         assert_eq!(run.regressions, 1);
         assert_eq!(manager.try_check_coverage(&reads_hash, &observer_id, &wasm_hash(&observer_id), &wallet_id, &wallet_hash, &sandbox_hash), Err(Ok(ManagerError::InvalidCoverage)));
+        let late_id = BytesN::from_array(&env, &[36; 32]);
+        wallet.register_request(&owner, &5, &late_id);
+        env.ledger().set_sequence_number(env.ledger().sequence() + 361);
+        assert_eq!(observer.try_record_next(), Err(Ok(ObserverError::RequestObservationLate)));
+        wallet.cancel_request(&late_id);
+        assert_eq!(observer.try_record_next(), Err(Ok(ObserverError::RequestObservationLate)));
+        assert_eq!(observer.get_run().unwrap().next_sequence, 4);
         let spoof = env.register(SpoofPolicy, ());
         let spoof_hash = wasm_hash(&spoof);
+        assert_eq!(observer.try_assert_candidate(&sandbox_id, &sandbox_hash, &spoof, &spoof_hash, &wallet_id, &owner, &5, &true), Err(Ok(ObserverError::ShadowSandboxFailed)));
         assert_eq!(observer.try_isolated_compare(&sandbox_id, &sandbox_hash, &router, &router_hash, &spoof, &spoof_hash, &wallet_id, &owner, &5), Err(Ok(ObserverError::ShadowSandboxFailed)));
         assert_eq!(observer.try_isolated_compare(&candidate, &sandbox_hash, &router, &router_hash, &candidate, &candidate_hash, &owner, &owner, &5), Err(Ok(ObserverError::ShadowSandboxFailed)));
         assert_eq!(StatefulPolicyClient::new(&env, &baseline).count(), 0);
@@ -499,6 +576,25 @@ mod test {
         let indexed = observer.verify_request_at(&wallet_id, &wallet_hash, &1);
         assert_eq!(indexed.request_id, request_id);
         assert_eq!(indexed.request, verified);
+        let cancel_invoke = MockAuthInvoke { contract: &wallet_id, fn_name: "cancel_request", args: (request_id.clone(),).into_val(&env), sub_invokes: &[] };
+        assert!(wallet.mock_auths(&[]).try_cancel_request(&request_id).is_err());
+        assert!(wallet.mock_auths(&[MockAuth { address: &other, invoke: &cancel_invoke }]).try_cancel_request(&request_id).is_err());
+        assert!(!wallet.get_request(&request_id).unwrap().consumed);
+        wallet.mock_auths(&[MockAuth { address: &owner, invoke: &cancel_invoke }]).cancel_request(&request_id);
+        let cancelled = RequestCancelled { request_id: request_id.clone() }.to_xdr(&env, &wallet_id);
+        assert!(env.events().all().filter_by_contract(&wallet_id).events().contains(&cancelled));
+        assert!(wallet.get_request(&request_id).unwrap().consumed);
+        assert!(wallet.is_cancelled(&request_id));
+        assert_eq!(wallet.mock_all_auths().try_send_payment(&other, &5, &request_id), Err(Ok(Error::RequestNotRegistered)));
+        assert_eq!(wallet.mock_all_auths().try_cancel_request(&request_id), Err(Ok(Error::RequestNotRegistered)));
+        let pending = BytesN::from_array(&env, &[24; 32]);
+        wallet.mock_all_auths().register_request(&other, &5, &pending);
+        assert!(wallet.mock_auths(&[]).try_retire_through(&2).is_err());
+        assert_eq!(wallet.mock_all_auths().try_retire_through(&3), Err(Ok(Error::InvalidCutoff)));
+        wallet.mock_all_auths().retire_through(&2);
+        assert_eq!(wallet.retired_through(), 2);
+        assert_eq!(wallet.mock_all_auths().try_retire_through(&1), Err(Ok(Error::InvalidCutoff)));
+        assert_eq!(wallet.mock_all_auths().try_send_payment(&other, &5, &pending), Err(Ok(Error::RequestNotRegistered)));
     }
 
     #[test]
@@ -553,6 +649,7 @@ mod test {
         assert_eq!(token.balance(&recipient), 40);
         assert_eq!(guard.get_epoch_state().used, 40);
         assert!(wallet.get_request(&request_id).unwrap().consumed);
+        assert!(!wallet.is_cancelled(&request_id));
         assert_eq!(wallet.try_send_payment(&recipient, &40, &request_id), Err(Ok(Error::RequestNotRegistered)));
         let second = Address::generate(&env);
         let denied = BytesN::from_array(&env, &[8; 32]);
@@ -586,8 +683,11 @@ pub enum Key {
     Asset,
     Rulebook,
     Request(BytesN<32>),
+    Cancelled(BytesN<32>),
     RequestCount,
     RequestAt(u64),
+    RequestIndex(BytesN<32>),
+    RetiredThrough,
 }
 
 #[contract]
@@ -607,6 +707,7 @@ impl BotWalletContract {
         env.storage().instance().set(&Key::Asset, &asset);
         env.storage().instance().set(&Key::Rulebook, &rulebook);
         env.storage().instance().set(&Key::RequestCount, &0u64);
+        env.storage().instance().set(&Key::RetiredThrough, &0u64);
     }
 
     pub fn register_request(env: Env, recipient: Address, amount: i128, request_id: BytesN<32>) -> Result<(), Error> {
@@ -623,6 +724,9 @@ impl BotWalletContract {
         let index = Key::RequestAt(count);
         env.storage().persistent().set(&index, &request_id);
         env.storage().persistent().extend_ttl(&index, 100_000, 100_000);
+        let reverse_index = Key::RequestIndex(request_id.clone());
+        env.storage().persistent().set(&reverse_index, &count);
+        env.storage().persistent().extend_ttl(&reverse_index, 100_000, 100_000);
         env.storage().instance().set(&Key::RequestCount, &count);
         RequestRegistered { request_id, recipient, amount }.publish(&env);
         Ok(())
@@ -632,8 +736,44 @@ impl BotWalletContract {
         env.storage().persistent().get(&Key::Request(request_id))
     }
 
+    pub fn cancel_request(env: Env, request_id: BytesN<32>) -> Result<(), Error> {
+        let owner = env.storage().instance().get::<Key, Address>(&Key::Owner).ok_or(Error::Unauthorized)?;
+        owner.require_auth();
+        let key = Key::Request(request_id.clone());
+        let mut request = env.storage().persistent().get::<Key, PaymentRequest>(&key).ok_or(Error::RequestNotRegistered)?;
+        if request.consumed { return Err(Error::RequestNotRegistered); }
+        request.consumed = true;
+        env.storage().persistent().set(&key, &request);
+        env.storage().persistent().extend_ttl(&key, 100_000, 100_000);
+        let cancelled_key = Key::Cancelled(request_id.clone());
+        env.storage().persistent().set(&cancelled_key, &true);
+        env.storage().persistent().extend_ttl(&cancelled_key, 100_000, 100_000);
+        RequestCancelled { request_id }.publish(&env);
+        Ok(())
+    }
+
+    pub fn is_cancelled(env: Env, request_id: BytesN<32>) -> bool {
+        env.storage().persistent().get(&Key::Cancelled(request_id)).unwrap_or(false)
+    }
+
     pub fn request_count(env: Env) -> u64 {
         env.storage().instance().get(&Key::RequestCount).expect("not initialized")
+    }
+
+    pub fn retired_through(env: Env) -> u64 {
+        env.storage().instance().get(&Key::RetiredThrough).expect("not initialized")
+    }
+
+    // Irreversibly disables pending requests through the supplied index.
+    pub fn retire_through(env: Env, sequence: u64) -> Result<(), Error> {
+        let owner = env.storage().instance().get::<Key, Address>(&Key::Owner).ok_or(Error::Unauthorized)?;
+        owner.require_auth();
+        let current = Self::retired_through(env.clone());
+        if sequence <= current || sequence > Self::request_count(env.clone()) { return Err(Error::InvalidCutoff); }
+        env.storage().instance().set(&Key::RetiredThrough, &sequence);
+        env.storage().instance().extend_ttl(100_000, 100_000);
+        RequestsRetired { through: sequence }.publish(&env);
+        Ok(())
     }
 
     pub fn request_at(env: Env, sequence: u64) -> Option<BytesN<32>> {
@@ -650,6 +790,8 @@ impl BotWalletContract {
         }
         let owner = env.storage().instance().get::<Key, Address>(&Key::Owner).ok_or(Error::Unauthorized)?;
         owner.require_auth();
+        let sequence = env.storage().persistent().get::<Key, u64>(&Key::RequestIndex(request_id.clone())).ok_or(Error::RequestNotRegistered)?;
+        if sequence <= Self::retired_through(env.clone()) { return Err(Error::RequestNotRegistered); }
         let key = Key::Request(request_id.clone());
         let mut request = env.storage().persistent().get::<Key, PaymentRequest>(&key).ok_or(Error::RequestNotRegistered)?;
         if request.consumed || request.recipient != recipient || request.amount != amount { return Err(Error::RequestNotRegistered); }
