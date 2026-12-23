@@ -1,0 +1,4 @@
+import { chromium } from 'file:///D:/codes/UI%20design/node_modules/playwright-core/index.mjs';
+const b=await chromium.launch({executablePath:'C:/Program Files/Google/Chrome/Application/chrome.exe',headless:true,args:['--enable-gpu','--use-angle=d3d11','--disable-software-rasterizer']});
+const p=await b.newPage({viewport:{width:1440,height:900},recordVideo:{dir:'../.qa',size:{width:1440,height:900}}});
+p.on('pageerror',e=>console.log('ERROR',e.message)); await p.goto('http://127.0.0.1:4300/'); await p.locator('canvas.ready').waitFor({timeout:60000}); const total=await p.evaluate(()=>document.querySelector('.story').offsetHeight-innerHeight); for(let i=0;i<=100;i++){await p.evaluate(y=>scrollTo(0,y),total*i/100);await p.waitForTimeout(50);if([0,25,50,75,100].includes(i))await p.screenshot({path:'../.qa/beat'+i+'.png'});} await p.close(); await b.close();

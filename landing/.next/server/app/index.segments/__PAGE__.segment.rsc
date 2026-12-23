@@ -1,0 +1,23 @@
+1:"$Sreact.fragment"
+2:"/_next/static/chunks/12zzghlqdi8c5.js"
+3:I[39756,["$2"],"default"]
+4:I[37457,["$2"],"default"]
+8:"/_next/static/chunks/3brt266h9da75.js"
+9:I[15844,["$2","$8"],"default"]
+a:I[97367,["$2"],"OutletBoundary"]
+b:"$Sreact.suspense"
+e:"ViewportBoundary"
+f:I[97367,["$2"],"$e"]
+10:"MetadataBoundary"
+11:I[97367,["$2"],"$10"]
+:HL["/_next/static/chunks/3n6fahj5931n5.css","style"]
+6:X
+7:[["children",{"s":"__PAGE__","h":160,"d":{"r":["$","$1","c",{"children":[["$","main",null,{"children":[["$","$L9",null,{}],["$","section",null,{"className":"content","id":"how-it-works","children":[["$","div",null,{"className":"content-head","children":[["$","span",null,{"children":"THE SAFETY LAYER"}],["$","h2",null,{"children":["A shared guard",["$","br",null,{}],"for every agent."]}],["$","p",null,{"children":"CanaryFuse is a prototype for coordinating spending limits across AI agents on Stellar and Soroban."}]]}],["$","div",null,{"className":"features","children":[["$","article",null,{"children":[["$","span",null,{"children":"01 / CONTROL"}],["$","h3",null,{"children":"One fleet budget."}],["$","p",null,{"children":"A guard contract checks payments against a shared epoch budget and per-agent limits."}]]}],["$","article",null,{"children":[["$","span",null,{"children":"02 / RESPOND"}],["$","h3",null,{"children":"A safer alarm."}],["$","p",null,{"children":"A limited alarm key can pause agents or tighten limits while keeping spending authority separate."}]]}],["$","article",null,{"children":[["$","span",null,{"children":"03 / EVOLVE"}],["$","h3",null,{"children":"Test the next rule."}],["$","p",null,{"children":"Planned antibody tests, shadow evaluation and timelocks provide a path for reviewing upgrades."}]]}]]}],["$","div",null,{"className":"closing","children":[["$","div",null,{"children":[["$","span",null,{"children":"BUILT ON STELLAR"}],["$","h2",null,{"children":["Give your agents",["$","br",null,{}],"room to act."]}]]}],["$","a",null,{"href":"https://github.com/sharnika-06/CanaryFuse","children":"Explore the project ↗"}]]}],["$","footer",null,{"children":[["$","strong",null,{"children":["canaryFuse",["$","span",null,{"children":"✳"}]]}],["$","p",null,{"children":"Prototype · Stellar / Soroban"}],["$","a",null,{"href":"#top","children":"Back to top ↑"}]]}]]}]]}],[["$","script","script-0",{"src":"/_next/static/chunks/3brt266h9da75.js","async":true}]],["$","$La",null,{"children":["$","$b",null,{"name":"Next.MetadataOutlet","children":"$@c"}]}]]}],"p":"$@d","v":null,"s":"$6"}}]]
+0:{"t":{"t":{"s":"","h":80,"d":{"r":["$","$1","c",{"children":[[["$","link","0",{"rel":"stylesheet","href":"/_next/static/chunks/3n6fahj5931n5.css","precedence":"next"}],["$","script","script-0",{"src":"/_next/static/chunks/12zzghlqdi8c5.js","async":true}]],["$","html",null,{"lang":"en","children":["$","body",null,{"children":["$","$L3",null,{"parallelRouterKey":"children","template":["$","$L4",null,{}],"notFound":[[["$","title",null,{"children":"404: This page could not be found."}],["$","div",null,{"style":{"fontFamily":"system-ui,\"Segoe UI\",Roboto,Helvetica,Arial,sans-serif,\"Apple Color Emoji\",\"Segoe UI Emoji\"","height":"100vh","textAlign":"center","display":"flex","flexDirection":"column","alignItems":"center","justifyContent":"center"},"children":["$","div",null,{"children":[["$","style",null,{"dangerouslySetInnerHTML":{"__html":"body{color:#000;background:#fff;margin:0}.next-error-h1{border-right:1px solid rgba(0,0,0,.3)}@media (prefers-color-scheme:dark){body{color:#fff;background:#000}.next-error-h1{border-right:1px solid rgba(255,255,255,.3)}}"}}],["$","h1",null,{"className":"next-error-h1","style":{"display":"inline-block","margin":"0 20px 0 0","padding":"0 23px 0 0","fontSize":24,"fontWeight":500,"verticalAlign":"top","lineHeight":"49px"},"children":404}],["$","div",null,{"style":{"display":"inline-block"},"children":["$","h2",null,{"style":{"fontSize":14,"fontWeight":400,"lineHeight":"49px","margin":0},"children":"This page could not be found."}]}]]}]}]],[]]}]}]}]]}],"p":"$@5","v":null,"s":"$6"},"c":"$Q7"},"h":{"r":["$","$1","h",{"children":[null,["$","$Lf",null,{"children":[["$","meta","0",{"charSet":"utf-8"}],["$","meta","1",{"name":"viewport","content":"width=device-width, initial-scale=1"}]]}],["$","$L11",null,{"children":[["$","div",null,{"hidden":true,"children":["$","$b",null,{"name":"Next.Metadata","children":[["$","title","0",{"children":"canaryFuse — Shared safety for agent fleets"}],["$","meta","1",{"name":"description","content":"A shared safety layer for fleets of AI spending agents on Stellar."}]]}]}],null]}],null]}],"p":"$@12","v":null,"s":"$6"}},"u":"$@13","b":"DLhnEnizqjKm5gg9mv6Bg"}
+c:null
+6:300
+13:true
+6:C
+5:"$undefined"
+12:"$undefined"
+d:"$undefined"
