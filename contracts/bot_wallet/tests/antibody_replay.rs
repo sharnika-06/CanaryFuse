@@ -1,6 +1,6 @@
 use canary_guard::{GuardContractClient, Limits};
 use canary_upgrade_manager::{Error as ManagerError, UpgradeManagerContractClient};
-use canary_rulebook::RulebookContract;
+use canary_rulebook::{RulebookContract, RulebookContractClient};
 use soroban_sdk::{testutils::{Address as _, Ledger as _, MockAuth, MockAuthInvoke}, Address, BytesN, Env, IntoVal};
 use std::{collections::BTreeMap, fs, path::PathBuf};
 
@@ -50,6 +50,8 @@ fn replay_payment_vectors_against_candidate_wasm() {
             let invocation = MockAuthInvoke { contract: &id, fn_name: "execute", args: (candidate.clone(),).into_val(&env), sub_invokes: &[] };
             let alarm_result = manager.mock_auths(&[MockAuth { address: &alarm, invoke: &invocation }]).try_execute(&candidate);
             assert!(matches!(alarm_result, Err(Err(_))), "alarm attempt was not rejected by authorization: {alarm_result:?}");
+            assert_eq!(RulebookContractClient::new(&env, &target).policy(), old_policy, "alarm attempt changed the active policy");
+            assert!(manager.get_proposal(&candidate).is_some(), "alarm attempt consumed the proposal");
             let owner_result = manager.mock_auths(&[MockAuth { address: &owner, invoke: &invocation }]).try_execute(&candidate);
             assert_eq!(owner_result, Err(Ok(ManagerError::ExecutionUnavailable)), "positive control did not reach the execution gate");
             assert_eq!(manager.get_last_known_good(), old);

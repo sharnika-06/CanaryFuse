@@ -10,7 +10,7 @@ export default function Home() {
         <article><span>02 / RESPOND</span><h3>A safer alarm.</h3><p>A limited alarm key can pause agents or tighten limits while keeping spending authority separate.</p></article>
         <article><span>03 / EVOLVE</span><h3>Test the next rule.</h3><p>Planned antibody tests, shadow evaluation and timelocks provide a path for reviewing upgrades.</p></article>
       </div>
-      <div className="closing"><div><span>BUILT ON STELLAR</span><h2>Give your agents<br />room to act.</h2></div><a href="https://github.com/sharnika-06/CanaryFuse">Explore the project ↗</a></div>
+      <div className="closing"><div><span>BUILT ON STELLAR</span><h2>Give your agents<br />room to act.</h2></div><div className="closing-links"><a className="closing-secondary" href="/project">Explore how it works ↗</a><a href="/dashboard">Open dashboard ↗</a></div></div>
       <footer><strong>canaryFuse<span>✳</span></strong><p>Prototype · Stellar / Soroban</p><a href="#top">Back to top ↑</a></footer>
     </section>
   </main>;
