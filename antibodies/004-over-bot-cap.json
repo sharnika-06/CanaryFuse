@@ -5,6 +5,7 @@
   "payments": [
     {"bot":"bot-7","recipient":"refund-wallet","amount":400}
   ],
+<<<<<<< HEAD
   "expected": "Payment rejected and bot paused",
   "expected_results": ["bot_cap_denied"],
   "expected_state": {
@@ -17,5 +18,9 @@
     "amount": 1,
     "expected_result": "bot_paused"
   }
+=======
+  "expected_accepted": 0,
+  "expected_total": 0
+>>>>>>> 4e5c8ece941e0f1533a0689c49748eb397f10d69
 }
 
