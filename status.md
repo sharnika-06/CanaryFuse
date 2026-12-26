@@ -2,6 +2,16 @@
 
 This project is a prototype and is not ready to safeguard real funds.
 
+## Scope and build-health update (2026-12-26)
+
+- The frozen demo component boundary is documented in `docs/CORE_PATH.md`. Every JavaScript file under `shadow/` is labeled experimental and not connected to promotion.
+- The duplicate release-profile tables were a Cargo manifest error, not a contract or test failure. The workspace now has one Stellar-recommended size-oriented release profile and includes the separate antibody test crate.
+- CI is configured to check formatting, build and optimize all five release WASMs, run all-target Clippy and contract tests, run shadow JavaScript tests, and syntax-check Node-executable JavaScript. No hosted run has validated these changes yet, so current CI status is unconfirmed.
+- Local evidence: `cargo fmt --all -- --check`, locked workspace metadata, 10 shadow JavaScript tests, and 27 JavaScript syntax checks pass.
+- Rust tests and Clippy stopped before reaching contract compilation or test assertions: Windows Application Control blocked Cargo-generated build scripts with `os error 4551`. This is an environment execution block, not a test or contract failure. The same policy blocked the checksum-verified Stellar CLI.
+- The prior 61,115,588,794-stroop upload fee is documented, but its input WASM size/hash were not recorded. The smoke helper accepted arbitrary bytes and did not build or optimize them; there was no explicit resource-fee override. Do not claim the new fee is known until an optimized artifact is simulated.
+- All five before/after WASM sizes and the replacement upload simulation remain unmeasured; see `docs/WASM_SIZES.md`. Populate those results after a hosted or local release build and optimized-WASM simulation.
+
 ## In progress
 
 - Landing UI: the animated story links to a project page and a testnet dashboard. The dashboard reads guard limits and epoch usage for a user-supplied contract address through Stellar RPC; it was checked against disposable testnet guard `CCB7V3L272IB7LIMHDZYYHOGOZZZBRIWWEUYQDZGJ5L5VGM4QSZGHCFF`. It is read-only, reads values in separate simulations and has no wallet connection, transaction controls, live upgrade state or deployed production configuration. The 3D scene and animation were not changed. The landing app overrides the SDK's pinned Axios dependency to 1.23.0; `npm audit --omit=dev` reports zero vulnerabilities and the testnet guard read still works. This override differs from the SDK's exact dependency and needs broader compatibility testing before deployment.

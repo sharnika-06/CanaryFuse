@@ -1,5 +1,7 @@
 'use strict';
 
+// Experimental, not connected to promotion.
+
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { createHash, generateKeyPairSync } = require('node:crypto');

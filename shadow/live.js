@@ -1,5 +1,7 @@
 'use strict';
 
+// Experimental, not connected to promotion.
+
 const readline = require('node:readline');
 const { rpc, StrKey } = require('@stellar/stellar-sdk');
 

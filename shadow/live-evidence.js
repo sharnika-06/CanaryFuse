@@ -1,5 +1,7 @@
 'use strict';
 
+// Experimental, not connected to promotion.
+
 const crypto = require('node:crypto');
 const { validateRequest } = require('./live');
 const { verifyIncludedRequest } = require('./ledger-provenance');

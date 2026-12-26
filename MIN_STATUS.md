@@ -1,7 +1,14 @@
 # CanaryFuse — Quick Status
 
-**Snapshot:** 2026-12-21
+**Snapshot:** 2026-12-26
 **State:** MVP scaffold; not yet verified as a deployed, end-to-end safety system.
+
+## Scope/build health
+
+- The demo boundary and promotion exclusions are frozen in [docs/CORE_PATH.md](docs/CORE_PATH.md); the WASM-size and prior upload-fee evidence is in [docs/WASM_SIZES.md](docs/WASM_SIZES.md).
+- CI is configured for formatting, all five optimized release WASMs, all contract tests and Clippy, shadow JS tests, and Node syntax checks; a hosted run for these changes is still pending.
+- Local formatting, locked metadata, 10 JS tests, and 27 syntax checks pass. Rust tests and Clippy stop before contract checks because Windows Application Control blocks Cargo build scripts (`os error 4551`); WASM builds and the replacement upload-fee simulation are also blocked.
+- The previous upload simulation was 61,115,588,794 stroops. Its WASM size/hash were not recorded, and no explicit resource-fee override was set; the optimized replacement fee and all five WASM size pairs remain unmeasured.
 
 ## In place
 
@@ -19,7 +26,7 @@
 - Dashboard mock behavior is now opt-in via `?mock=1`; the server binds to loopback, protects POSTs by Origin, and displays pending/success/failure results and explorer links when hashes are available.
 - Added active fleet/bot pause getters and expiry assertions. SDK 17.5.0 requires Node.js 22.12+; CI now installs Node 22 and dashboard dependencies.
 - `npm ci`, JavaScript syntax checks, Testnet RPC connectivity, and browser mock flows pass; live RPC contract calls and transactions remain unverified without a deployment manifest/CLI.
-- PR #1 CI is green at commit `85156e1`: formatting, Soroban build, all-target Clippy with warnings denied, JavaScript syntax, and all 27 Rust tests passed (Guard 15, wallet 4, Upgrade Manager 5, antibodies 3). The first two runs exposed assertion ordering and missing release overflow checks; both were fixed.
+- Historical PR #1 CI was green at commit `85156e1`: formatting, Soroban build, all-target Clippy with warnings denied, JavaScript syntax, and 27 Rust tests passed (Guard 15, wallet 4, Upgrade Manager 5, antibodies 3). That run predates the current worktree and does not verify its changes. The first two runs exposed assertion ordering and missing release overflow checks; both were fixed.
 - `graphify update .` re-extracted 3 of 33 scanned code files; no topology change was detected. Its fail-closed check retained 52 nodes from four files absent from the scan corpus; documentation semantic updates remain pending.
 - Detailed implementation inventory and remaining work in [STATUS.md](STATUS.md).
 

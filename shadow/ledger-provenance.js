@@ -1,5 +1,7 @@
 'use strict';
 
+// Experimental, not connected to promotion.
+
 const { rpc, StrKey, TransactionBuilder, inspectTransaction } = require('@stellar/stellar-sdk');
 const { validateRequest } = require('./live');
 const { requestHash } = require('./request-id');

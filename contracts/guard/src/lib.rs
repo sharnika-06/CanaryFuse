@@ -17,16 +17,11 @@ pub enum Error {
     FleetPaused = 8,
     InvalidLimit = 9,
     InvalidDuration = 10,
-<<<<<<< HEAD
-    CooldownActive = 11,
-    NewRecipientsBlocked = 12,
-=======
     AlarmCoolingDown = 11,
     InvalidScope = 12,
     RecipientBlocked = 13,
     NoPendingLimits = 14,
     TimelockNotElapsed = 15,
->>>>>>> 4e5c8ece941e0f1533a0689c49748eb397f10d69
 }
 
 #[contracttype]
@@ -56,8 +51,6 @@ pub struct RecipientState {
 }
 
 #[contracttype]
-<<<<<<< HEAD
-=======
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PaymentSnapshot {
     pub ledger: u32,
@@ -77,7 +70,6 @@ pub enum Scope {
 }
 
 #[contracttype]
->>>>>>> 4e5c8ece941e0f1533a0689c49748eb397f10d69
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Pause {
     pub expires_at: u32,
@@ -123,51 +115,6 @@ const MAX_FLEET_BUDGET: i128 = 1_000_000_000;
 const MAX_BOT_CAP: i128 = 100_000_000;
 const MAX_RECIPIENT_CAP: i128 = 10_000_000;
 const MAX_RECIPIENT_FLEET_BUDGET: i128 = 100_000_000;
-<<<<<<< HEAD
-const MAX_ALARM_DURATION_LEDGERS: u32 = 360;
-const MAX_EPOCH_LEDGERS: u32 = 10_000;
-
-fn limits_are_valid(limits: &Limits) -> bool {
-    limits.fleet_budget > 0
-        && limits.bot_cap > 0
-        && limits.recipient_cap > 0
-        && limits.recipient_fleet_budget > 0
-        && limits.epoch_ledgers > 0
-        && limits.epoch_ledgers <= MAX_EPOCH_LEDGERS
-        && limits.warmup_ledgers > 0
-        && limits.fleet_budget <= MAX_FLEET_BUDGET
-        && limits.bot_cap <= MAX_BOT_CAP
-        && limits.recipient_cap <= MAX_RECIPIENT_CAP
-        && limits.recipient_fleet_budget <= MAX_RECIPIENT_FLEET_BUDGET
-}
-
-fn validate_alarm_duration(duration_ledgers: u32) -> Result<(), Error> {
-    if duration_ledgers == 0 || duration_ledgers > MAX_ALARM_DURATION_LEDGERS {
-        return Err(Error::InvalidDuration);
-    }
-    Ok(())
-}
-
-fn ensure_alarm_cooldown(env: &Env) -> Result<(), Error> {
-    let now = env.ledger().sequence();
-    if env
-        .storage()
-        .instance()
-        .get::<Key, u32>(&Key::AlarmCooldown)
-        .is_some_and(|cooldown_until| now < cooldown_until)
-    {
-        return Err(Error::CooldownActive);
-    }
-    Ok(())
-}
-
-fn new_alarm_pause(env: &Env, duration_ledgers: u32) -> Pause {
-    let now = env.ledger().sequence();
-    Pause {
-        expires_at: now.saturating_add(duration_ledgers),
-        cooldown_until: now.saturating_add(duration_ledgers.saturating_mul(2)),
-    }
-=======
 const MAX_ALARM_LEDGERS: u32 = 360;
 const LIMIT_CHANGE_DELAY: u32 = 360;
 
@@ -176,14 +123,26 @@ fn alarm_pause(env: &Env, duration: u32) -> Result<Pause, Error> {
         return Err(Error::InvalidDuration);
     }
     let now = env.ledger().sequence();
-    if now < env.storage().instance().get::<Key, u32>(&Key::AlarmCooldown).unwrap_or(0) {
+    if now
+        < env
+            .storage()
+            .instance()
+            .get::<Key, u32>(&Key::AlarmCooldown)
+            .unwrap_or(0)
+    {
         return Err(Error::AlarmCoolingDown);
     }
     let expires_at = now.checked_add(duration).ok_or(Error::InvalidDuration)?;
-    let cooldown_until = expires_at.checked_add(duration).ok_or(Error::InvalidDuration)?;
-    env.storage().instance().set(&Key::AlarmCooldown, &cooldown_until);
-    Ok(Pause { expires_at, cooldown_until })
->>>>>>> 4e5c8ece941e0f1533a0689c49748eb397f10d69
+    let cooldown_until = expires_at
+        .checked_add(duration)
+        .ok_or(Error::InvalidDuration)?;
+    env.storage()
+        .instance()
+        .set(&Key::AlarmCooldown, &cooldown_until);
+    Ok(Pause {
+        expires_at,
+        cooldown_until,
+    })
 }
 
 fn get_epoch(env: &Env) -> u32 {
@@ -213,54 +172,127 @@ fn store_and_extend(env: &Env) {
 
 fn payment_snapshot(env: &Env, bot: Address, recipient: Address) -> Result<PaymentSnapshot, Error> {
     let now = env.ledger().sequence();
-    let fleet_paused = env.storage().instance().get::<Key, Pause>(&Key::FleetPause).map_or(false, |p| now < p.expires_at);
-    let bot_paused = env.storage().persistent().get::<Key, Pause>(&Key::BotPause(bot)).map_or(false, |p| now < p.expires_at);
-    let recipient_blocked = env.storage().persistent().get::<Key, Pause>(&Key::BlockedRecipient(recipient.clone())).map_or(false, |p| now < p.expires_at);
-    let mut limits = env.storage().instance().get::<Key, Limits>(&Key::Limits).ok_or(Error::InvalidLimit)?;
-    if let Some(temporary) = env.storage().instance().get::<Key, TemporaryLimits>(&Key::AlarmLimits) {
+    let fleet_paused = env
+        .storage()
+        .instance()
+        .get::<Key, Pause>(&Key::FleetPause)
+        .map_or(false, |p| now < p.expires_at);
+    let bot_paused = env
+        .storage()
+        .persistent()
+        .get::<Key, Pause>(&Key::BotPause(bot))
+        .map_or(false, |p| now < p.expires_at);
+    let recipient_blocked = env
+        .storage()
+        .persistent()
+        .get::<Key, Pause>(&Key::BlockedRecipient(recipient.clone()))
+        .map_or(false, |p| now < p.expires_at);
+    let mut limits = env
+        .storage()
+        .instance()
+        .get::<Key, Limits>(&Key::Limits)
+        .ok_or(Error::InvalidLimit)?;
+    if let Some(temporary) = env
+        .storage()
+        .instance()
+        .get::<Key, TemporaryLimits>(&Key::AlarmLimits)
+    {
         if now < temporary.expires_at {
             limits.fleet_budget = limits.fleet_budget.min(temporary.limits.fleet_budget);
             limits.bot_cap = limits.bot_cap.min(temporary.limits.bot_cap);
             limits.recipient_cap = limits.recipient_cap.min(temporary.limits.recipient_cap);
-            limits.recipient_fleet_budget = limits.recipient_fleet_budget.min(temporary.limits.recipient_fleet_budget);
+            limits.recipient_fleet_budget = limits
+                .recipient_fleet_budget
+                .min(temporary.limits.recipient_fleet_budget);
         }
     }
-    let recipient_state = env.storage().persistent().get::<Key, RecipientState>(&Key::Recipient(recipient))
-        .unwrap_or(RecipientState { first_seen: now, total: 0 });
-    Ok(PaymentSnapshot { ledger: now, limits, epoch: epoch_state(env), recipient: recipient_state,
-        fleet_paused, bot_paused, recipient_blocked })
+    let recipient_state = env
+        .storage()
+        .persistent()
+        .get::<Key, RecipientState>(&Key::Recipient(recipient))
+        .unwrap_or(RecipientState {
+            first_seen: now,
+            total: 0,
+        });
+    Ok(PaymentSnapshot {
+        ledger: now,
+        limits,
+        epoch: epoch_state(env),
+        recipient: recipient_state,
+        fleet_paused,
+        bot_paused,
+        recipient_blocked,
+    })
 }
 
 fn decide(snapshot: &PaymentSnapshot, amount: i128) -> Result<(), Error> {
-    if amount <= 0 { return Err(Error::InvalidAmount); }
-    if snapshot.fleet_paused { return Err(Error::FleetPaused); }
-    if snapshot.bot_paused { return Err(Error::BotPaused); }
-    if snapshot.recipient_blocked { return Err(Error::RecipientBlocked); }
-    if amount > snapshot.limits.bot_cap { return Err(Error::BotLimitExceeded); }
-    if snapshot.epoch.used.saturating_add(amount) > snapshot.limits.fleet_budget { return Err(Error::FleetBudgetExceeded); }
-    let in_warmup = snapshot.ledger.saturating_sub(snapshot.recipient.first_seen) < snapshot.limits.warmup_ledgers;
+    if amount <= 0 {
+        return Err(Error::InvalidAmount);
+    }
+    if snapshot.fleet_paused {
+        return Err(Error::FleetPaused);
+    }
+    if snapshot.bot_paused {
+        return Err(Error::BotPaused);
+    }
+    if snapshot.recipient_blocked {
+        return Err(Error::RecipientBlocked);
+    }
+    if amount > snapshot.limits.bot_cap {
+        return Err(Error::BotLimitExceeded);
+    }
+    if snapshot.epoch.used.saturating_add(amount) > snapshot.limits.fleet_budget {
+        return Err(Error::FleetBudgetExceeded);
+    }
+    let in_warmup = snapshot
+        .ledger
+        .saturating_sub(snapshot.recipient.first_seen)
+        < snapshot.limits.warmup_ledgers;
     if in_warmup {
-        if snapshot.recipient.total.saturating_add(amount) > snapshot.limits.recipient_cap { return Err(Error::RecipientLimitExceeded); }
-        if snapshot.epoch.recipient_used.saturating_add(amount) > snapshot.limits.recipient_fleet_budget { return Err(Error::RecipientFleetLimitExceeded); }
+        if snapshot.recipient.total.saturating_add(amount) > snapshot.limits.recipient_cap {
+            return Err(Error::RecipientLimitExceeded);
+        }
+        if snapshot.epoch.recipient_used.saturating_add(amount)
+            > snapshot.limits.recipient_fleet_budget
+        {
+            return Err(Error::RecipientFleetLimitExceeded);
+        }
     }
     Ok(())
 }
 
-fn evaluate_payment(env: &Env, bot: Address, recipient: Address, amount: i128, record: bool) -> Result<(), Error> {
-    if amount <= 0 { return Err(Error::InvalidAmount); }
+fn evaluate_payment(
+    env: &Env,
+    bot: Address,
+    recipient: Address,
+    amount: i128,
+    record: bool,
+) -> Result<(), Error> {
+    if amount <= 0 {
+        return Err(Error::InvalidAmount);
+    }
     let snapshot = payment_snapshot(env, bot, recipient.clone())?;
     decide(&snapshot, amount)?;
-    if !record { return Ok(()); }
+    if !record {
+        return Ok(());
+    }
     let mut state = snapshot.epoch;
     let mut recipient_state = snapshot.recipient;
-    let in_warmup = snapshot.ledger.saturating_sub(recipient_state.first_seen) < snapshot.limits.warmup_ledgers;
+    let in_warmup =
+        snapshot.ledger.saturating_sub(recipient_state.first_seen) < snapshot.limits.warmup_ledgers;
     state.used = state.used.saturating_add(amount);
-    if in_warmup { state.recipient_used = state.recipient_used.saturating_add(amount); }
+    if in_warmup {
+        state.recipient_used = state.recipient_used.saturating_add(amount);
+    }
     recipient_state.total = recipient_state.total.saturating_add(amount);
     env.storage().instance().set(&Key::Epoch, &state);
     let recipient_key = Key::Recipient(recipient);
-    env.storage().persistent().set(&recipient_key, &recipient_state);
-    env.storage().persistent().extend_ttl(&recipient_key, 100_000, 100_000);
+    env.storage()
+        .persistent()
+        .set(&recipient_key, &recipient_state);
+    env.storage()
+        .persistent()
+        .extend_ttl(&recipient_key, 100_000, 100_000);
     store_and_extend(env);
     Ok(())
 }
@@ -309,136 +341,28 @@ impl GuardContract {
         evaluate_payment(&env, bot, recipient, amount, true)
     }
 
-<<<<<<< HEAD
-        let now = env.ledger().sequence();
-        if let Some(pause) = env.storage().instance().get::<Key, Pause>(&Key::FleetPause) {
-            if now < pause.expires_at {
-                return Err(Error::FleetPaused);
-            }
-        }
-        if let Some(pause) = env
-            .storage()
-            .persistent()
-            .get::<Key, Pause>(&Key::BotPause(bot.clone()))
-        {
-            if now < pause.expires_at {
-                return Err(Error::BotPaused);
-            }
-        }
-
-        let limits = env
-            .storage()
-            .instance()
-            .get::<Key, Limits>(&Key::Limits)
-            .ok_or(Error::InvalidLimit)?;
-        if amount > limits.bot_cap {
-            let pause = Pause {
-                expires_at: now.saturating_add(limits.warmup_ledgers),
-                cooldown_until: now.saturating_add(limits.warmup_ledgers.saturating_mul(2)),
-            };
-            env.storage()
-                .persistent()
-                .set(&Key::BotPause(bot.clone()), &pause);
-            env.storage()
-                .persistent()
-                .extend_ttl(&Key::BotPause(bot.clone()), 100_000, 100_000);
-            env.events().publish(
-                (symbol_short!("PAUSE"), symbol_short!("BOT"), bot.clone()),
-                (pause.expires_at, pause.cooldown_until),
-            );
-            env.events().publish(
-                (symbol_short!("PAYMENT"), bot.clone(), recipient.clone()),
-                (amount, false),
-            );
-            store_and_extend(&env);
-            return Ok(false);
-        }
-=======
     // Advisory only: ledger state may change before a payment executes.
     pub fn preview(env: Env, bot: Address, recipient: Address, amount: i128) -> Result<(), Error> {
         evaluate_payment(&env, bot, recipient, amount, false)
     }
 
-    pub fn get_snapshot(env: Env, bot: Address, recipient: Address) -> Result<PaymentSnapshot, Error> {
+    pub fn get_snapshot(
+        env: Env,
+        bot: Address,
+        recipient: Address,
+    ) -> Result<PaymentSnapshot, Error> {
         payment_snapshot(&env, bot, recipient)
     }
->>>>>>> 4e5c8ece941e0f1533a0689c49748eb397f10d69
 
     // Snapshot input is untrusted and is never used to authorize or record a payment.
-    pub fn preview_snapshot(_env: Env, snapshot: PaymentSnapshot, amount: i128) -> Result<(), Error> {
+    pub fn preview_snapshot(
+        _env: Env,
+        snapshot: PaymentSnapshot,
+        amount: i128,
+    ) -> Result<(), Error> {
         decide(&snapshot, amount)
     }
 
-<<<<<<< HEAD
-        let recipient_key = Key::Recipient(recipient.clone());
-        let existing_recipient_state = env
-            .storage()
-            .persistent()
-            .get::<Key, RecipientState>(&recipient_key);
-        if existing_recipient_state.is_none()
-            && env
-                .storage()
-                .instance()
-                .get::<Key, Pause>(&Key::NewRecipientPause)
-                .is_some_and(|pause| now < pause.expires_at)
-        {
-            return Err(Error::NewRecipientsBlocked);
-        }
-        let mut recipient_state = existing_recipient_state.unwrap_or(RecipientState {
-            first_seen: now,
-            total: 0,
-        });
-        let in_warmup = now.saturating_sub(recipient_state.first_seen) < limits.warmup_ledgers;
-        if in_warmup {
-            if recipient_state.total.saturating_add(amount) > limits.recipient_cap {
-                return Err(Error::RecipientLimitExceeded);
-            }
-            if state.recipient_used.saturating_add(amount) > limits.recipient_fleet_budget {
-                return Err(Error::RecipientFleetLimitExceeded);
-            }
-        }
-
-        state.used = state.used.saturating_add(amount);
-        if in_warmup {
-            state.recipient_used = state.recipient_used.saturating_add(amount);
-        }
-        recipient_state.total = recipient_state.total.saturating_add(amount);
-
-        env.storage().instance().set(&Key::Epoch, &state);
-        env.storage()
-            .persistent()
-            .set(&recipient_key, &recipient_state);
-        env.storage()
-            .persistent()
-            .extend_ttl(&recipient_key, 100_000, 100_000);
-        env.events().publish(
-            (symbol_short!("PAYMENT"), bot.clone(), recipient.clone()),
-            (amount, true),
-        );
-        store_and_extend(&env);
-        Ok(true)
-    }
-
-    pub fn tighten(env: Env, duration_ledgers: u32) -> Result<(), Error> {
-        let alarm = env
-            .storage()
-            .instance()
-            .get::<Key, Address>(&Key::Alarm)
-            .ok_or(Error::Unauthorized)?;
-        alarm.require_auth();
-        validate_alarm_duration(duration_ledgers)?;
-        ensure_alarm_cooldown(&env)?;
-        let pause = new_alarm_pause(&env, duration_ledgers);
-        env.storage().instance().set(&Key::FleetPause, &pause);
-        env.storage()
-            .instance()
-            .set(&Key::AlarmCooldown, &pause.cooldown_until);
-        env.events().publish(
-            (symbol_short!("PAUSE"), symbol_short!("FLEET")),
-            (pause.expires_at, pause.cooldown_until),
-        );
-        store_and_extend(&env);
-=======
     // Zero means allow; nonzero values are Error codes. Advisory only.
     pub fn shadow_decision(_env: Env, snapshot: PaymentSnapshot, amount: i128) -> u32 {
         match decide(&snapshot, amount) {
@@ -448,10 +372,16 @@ impl GuardContract {
     }
 
     pub fn tighten(env: Env, scope: Scope, duration_ledgers: u32) -> Result<(), Error> {
-        let alarm = env.storage().instance().get::<Key, Address>(&Key::Alarm).ok_or(Error::Unauthorized)?;
+        let alarm = env
+            .storage()
+            .instance()
+            .get::<Key, Address>(&Key::Alarm)
+            .ok_or(Error::Unauthorized)?;
         alarm.require_auth();
 
-        if scope != Scope::Fleet { return Err(Error::InvalidScope); }
+        if scope != Scope::Fleet {
+            return Err(Error::InvalidScope);
+        }
         let pause = alarm_pause(&env, duration_ledgers)?;
         match scope {
             Scope::Fleet => env.storage().instance().set(&Key::FleetPause, &pause),
@@ -461,64 +391,102 @@ impl GuardContract {
         Ok(())
     }
 
-    pub fn tighten_bot(
-        env: Env,
-        bot: Address,
-        duration_ledgers: u32,
-    ) -> Result<(), Error> {
-        let alarm = env.storage().instance().get::<Key, Address>(&Key::Alarm).ok_or(Error::Unauthorized)?;
+    pub fn tighten_bot(env: Env, bot: Address, duration_ledgers: u32) -> Result<(), Error> {
+        let alarm = env
+            .storage()
+            .instance()
+            .get::<Key, Address>(&Key::Alarm)
+            .ok_or(Error::Unauthorized)?;
         alarm.require_auth();
         let pause = alarm_pause(&env, duration_ledgers)?;
         let key = Key::BotPause(bot);
-        env.storage().persistent().set(
-            &key,
-            &pause,
-        );
-        env.storage().persistent().extend_ttl(&key, 100_000, 100_000);
+        env.storage().persistent().set(&key, &pause);
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, 100_000, 100_000);
         store_and_extend(&env);
         Ok(())
     }
 
     pub fn tighten_limits(env: Env, limits: Limits, duration_ledgers: u32) -> Result<(), Error> {
-        let alarm = env.storage().instance().get::<Key, Address>(&Key::Alarm).ok_or(Error::Unauthorized)?;
+        let alarm = env
+            .storage()
+            .instance()
+            .get::<Key, Address>(&Key::Alarm)
+            .ok_or(Error::Unauthorized)?;
         alarm.require_auth();
-        let current = env.storage().instance().get::<Key, Limits>(&Key::Limits).ok_or(Error::InvalidLimit)?;
-        if limits.fleet_budget < 0 || limits.fleet_budget > current.fleet_budget
-            || limits.bot_cap < 0 || limits.bot_cap > current.bot_cap
-            || limits.recipient_cap < 0 || limits.recipient_cap > current.recipient_cap
-            || limits.recipient_fleet_budget < 0 || limits.recipient_fleet_budget > current.recipient_fleet_budget
-            || limits.epoch_ledgers != current.epoch_ledgers || limits.warmup_ledgers != current.warmup_ledgers {
+        let current = env
+            .storage()
+            .instance()
+            .get::<Key, Limits>(&Key::Limits)
+            .ok_or(Error::InvalidLimit)?;
+        if limits.fleet_budget < 0
+            || limits.fleet_budget > current.fleet_budget
+            || limits.bot_cap < 0
+            || limits.bot_cap > current.bot_cap
+            || limits.recipient_cap < 0
+            || limits.recipient_cap > current.recipient_cap
+            || limits.recipient_fleet_budget < 0
+            || limits.recipient_fleet_budget > current.recipient_fleet_budget
+            || limits.epoch_ledgers != current.epoch_ledgers
+            || limits.warmup_ledgers != current.warmup_ledgers
+        {
             return Err(Error::InvalidLimit);
         }
         let pause = alarm_pause(&env, duration_ledgers)?;
-        env.storage().instance().set(&Key::AlarmLimits, &TemporaryLimits { limits, expires_at: pause.expires_at });
+        env.storage().instance().set(
+            &Key::AlarmLimits,
+            &TemporaryLimits {
+                limits,
+                expires_at: pause.expires_at,
+            },
+        );
         store_and_extend(&env);
         Ok(())
     }
 
-    pub fn block_recipient(env: Env, recipient: Address, duration_ledgers: u32) -> Result<(), Error> {
-        let alarm = env.storage().instance().get::<Key, Address>(&Key::Alarm).ok_or(Error::Unauthorized)?;
+    pub fn block_recipient(
+        env: Env,
+        recipient: Address,
+        duration_ledgers: u32,
+    ) -> Result<(), Error> {
+        let alarm = env
+            .storage()
+            .instance()
+            .get::<Key, Address>(&Key::Alarm)
+            .ok_or(Error::Unauthorized)?;
         alarm.require_auth();
         let pause = alarm_pause(&env, duration_ledgers)?;
         let key = Key::BlockedRecipient(recipient);
         env.storage().persistent().set(&key, &pause);
-        env.storage().persistent().extend_ttl(&key, 100_000, 100_000);
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, 100_000, 100_000);
         store_and_extend(&env);
         Ok(())
     }
 
     pub fn clear_alarm_limits(env: Env) -> Result<(), Error> {
-        let owner = env.storage().instance().get::<Key, Address>(&Key::Owner).ok_or(Error::Unauthorized)?;
+        let owner = env
+            .storage()
+            .instance()
+            .get::<Key, Address>(&Key::Owner)
+            .ok_or(Error::Unauthorized)?;
         owner.require_auth();
         env.storage().instance().remove(&Key::AlarmLimits);
         Ok(())
     }
 
     pub fn unblock_recipient(env: Env, recipient: Address) -> Result<(), Error> {
-        let owner = env.storage().instance().get::<Key, Address>(&Key::Owner).ok_or(Error::Unauthorized)?;
+        let owner = env
+            .storage()
+            .instance()
+            .get::<Key, Address>(&Key::Owner)
+            .ok_or(Error::Unauthorized)?;
         owner.require_auth();
-        env.storage().persistent().remove(&Key::BlockedRecipient(recipient));
->>>>>>> 4e5c8ece941e0f1533a0689c49748eb397f10d69
+        env.storage()
+            .persistent()
+            .remove(&Key::BlockedRecipient(recipient));
         Ok(())
     }
 
@@ -579,18 +547,10 @@ impl GuardContract {
             .get::<Key, Address>(&Key::Owner)
             .ok_or(Error::Unauthorized)?;
         owner.require_auth();
-<<<<<<< HEAD
-        env.storage().instance().remove(&Key::FleetPause);
-        env.events().publish(
-            (symbol_short!("LOOSEN"), symbol_short!("FLEET")),
-            symbol_short!("OK"),
-        );
-=======
         match scope {
             Scope::Fleet => env.storage().instance().remove(&Key::FleetPause),
             Scope::Bot => return Err(Error::InvalidScope),
         }
->>>>>>> 4e5c8ece941e0f1533a0689c49748eb397f10d69
         store_and_extend(&env);
         Ok(())
     }
@@ -635,16 +595,13 @@ impl GuardContract {
             .get::<Key, Address>(&Key::Owner)
             .ok_or(Error::Unauthorized)?;
         owner.require_auth();
-<<<<<<< HEAD
-        if !limits_are_valid(&limits) {
-            return Err(Error::InvalidLimit);
-        }
-        env.storage().instance().set(&Key::Limits, &limits);
-        env.events()
-            .publish((symbol_short!("LIMITS"),), limits.clone());
-=======
-        let current = env.storage().instance().get::<Key, Limits>(&Key::Limits).ok_or(Error::InvalidLimit)?;
-        if limits.epoch_ledgers != current.epoch_ledgers || limits.warmup_ledgers != current.warmup_ledgers
+        let current = env
+            .storage()
+            .instance()
+            .get::<Key, Limits>(&Key::Limits)
+            .ok_or(Error::InvalidLimit)?;
+        if limits.epoch_ledgers != current.epoch_ledgers
+            || limits.warmup_ledgers != current.warmup_ledgers
             || limits.fleet_budget <= 0
             || limits.bot_cap <= 0
             || limits.recipient_cap <= 0
@@ -657,18 +614,37 @@ impl GuardContract {
         {
             return Err(Error::InvalidLimit);
         }
-        let execute_after = env.ledger().sequence().checked_add(LIMIT_CHANGE_DELAY).ok_or(Error::InvalidDuration)?;
-        env.storage().instance().set(&Key::PendingLimits, &PendingLimits { limits, execute_after });
->>>>>>> 4e5c8ece941e0f1533a0689c49748eb397f10d69
+        let execute_after = env
+            .ledger()
+            .sequence()
+            .checked_add(LIMIT_CHANGE_DELAY)
+            .ok_or(Error::InvalidDuration)?;
+        env.storage().instance().set(
+            &Key::PendingLimits,
+            &PendingLimits {
+                limits,
+                execute_after,
+            },
+        );
         store_and_extend(&env);
         Ok(())
     }
 
     pub fn execute_limits(env: Env) -> Result<(), Error> {
-        let owner = env.storage().instance().get::<Key, Address>(&Key::Owner).ok_or(Error::Unauthorized)?;
+        let owner = env
+            .storage()
+            .instance()
+            .get::<Key, Address>(&Key::Owner)
+            .ok_or(Error::Unauthorized)?;
         owner.require_auth();
-        let pending = env.storage().instance().get::<Key, PendingLimits>(&Key::PendingLimits).ok_or(Error::NoPendingLimits)?;
-        if env.ledger().sequence() < pending.execute_after { return Err(Error::TimelockNotElapsed); }
+        let pending = env
+            .storage()
+            .instance()
+            .get::<Key, PendingLimits>(&Key::PendingLimits)
+            .ok_or(Error::NoPendingLimits)?;
+        if env.ledger().sequence() < pending.execute_after {
+            return Err(Error::TimelockNotElapsed);
+        }
         env.storage().instance().set(&Key::Limits, &pending.limits);
         env.storage().instance().remove(&Key::PendingLimits);
         store_and_extend(&env);
@@ -676,7 +652,11 @@ impl GuardContract {
     }
 
     pub fn cancel_limits(env: Env) -> Result<(), Error> {
-        let owner = env.storage().instance().get::<Key, Address>(&Key::Owner).ok_or(Error::Unauthorized)?;
+        let owner = env
+            .storage()
+            .instance()
+            .get::<Key, Address>(&Key::Owner)
+            .ok_or(Error::Unauthorized)?;
         owner.require_auth();
         env.storage().instance().remove(&Key::PendingLimits);
         Ok(())

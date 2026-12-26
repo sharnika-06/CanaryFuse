@@ -1,5 +1,7 @@
 'use strict';
 
+// Experimental, not connected to promotion.
+
 const { rpc, StrKey, nativeToScVal, scValToNative } = require('@stellar/stellar-sdk');
 
 // This is an inventory of committed transfers from a trusted RPC, not an attempt feed.

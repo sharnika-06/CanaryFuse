@@ -1,4 +1,7 @@
 'use strict';
+
+// Experimental, not connected to promotion.
+
 const { createHash } = require('node:crypto');
 
 function requestHash(id) {

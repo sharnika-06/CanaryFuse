@@ -1,4 +1,6 @@
 'use strict';
+
+// Experimental, not connected to promotion.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { Keypair, StrKey, Account, Address, Contract, TransactionBuilder, Networks, nativeToScVal } = require('@stellar/stellar-sdk');

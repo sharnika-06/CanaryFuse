@@ -1,5 +1,7 @@
 'use strict';
 
+// Experimental, not connected to promotion.
+
 const fs = require('node:fs');
 const { rpc } = require('@stellar/stellar-sdk');
 const { scanDirectCalls } = require('./ledger-scan');

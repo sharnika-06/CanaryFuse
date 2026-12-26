@@ -1,5 +1,7 @@
 'use strict';
 
+// Experimental, not connected to promotion.
+
 const { randomUUID } = require('node:crypto');
 const { requestHash } = require('./request-id');
 

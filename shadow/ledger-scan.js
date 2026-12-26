@@ -1,5 +1,7 @@
 'use strict';
 
+// Experimental, not connected to promotion.
+
 const { rpc, StrKey, TransactionBuilder, inspectTransaction } = require('@stellar/stellar-sdk');
 
 // Enumerates only top-level wallet calls in retained ledger history from a trusted RPC.

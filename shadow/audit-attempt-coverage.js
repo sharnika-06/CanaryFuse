@@ -1,5 +1,7 @@
 'use strict';
 
+// Experimental, not connected to promotion.
+
 const fs = require('node:fs');
 const { verifyAttempt } = require('./attempt-journal');
 const { verifyObservation } = require('./live-evidence');

@@ -1,5 +1,7 @@
 'use strict';
 
+// Experimental, not connected to promotion.
+
 const crypto = require('node:crypto');
 const fs = require('node:fs/promises');
 const path = require('node:path');

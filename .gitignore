@@ -7,9 +7,5 @@ dist/
 !.env.example
 graphify-out/
 *.log
-<<<<<<< HEAD
-.status-watch-state.json
-=======
 .next/
->>>>>>> 4e5c8ece941e0f1533a0689c49748eb397f10d69
 

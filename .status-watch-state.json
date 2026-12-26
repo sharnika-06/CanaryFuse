@@ -1,0 +1,40 @@
+{
+  "initializedAt": "2026-12-20T06:05:43.577Z",
+  "lastCodeChangeAt": "2026-12-20T17:14:14.080Z",
+  "latestChanges": [
+    {
+      "file": "contracts/guard/src/lib.rs",
+      "action": "modified"
+    },
+    {
+      "file": ".github/workflows/ci.yml",
+      "action": "modified"
+    },
+    {
+      "file": "dashboard/package.json",
+      "action": "modified"
+    },
+    {
+      "file": "dashboard/package-lock.json",
+      "action": "added"
+    },
+    {
+      "file": "dashboard/server.js",
+      "action": "modified"
+    },
+    {
+      "file": "dashboard/public/app.js",
+      "action": "modified"
+    },
+    {
+      "file": "dashboard/public/index.html",
+      "action": "modified"
+    },
+    {
+      "file": "dashboard/public/styles.css",
+      "action": "modified"
+    }
+  ],
+  "lastRefreshedAt": "2026-12-20T17:14:14.080Z",
+  "monitoredFileCount": 29
+}

@@ -23,6 +23,10 @@ jobs:
         working-directory: dashboard
         run: npm ci
 
+      - name: Install shadow dependencies
+        working-directory: shadow
+        run: npm ci
+
       - name: Install Rust and Soroban target
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -48,18 +52,45 @@ jobs:
 
       - name: Build Soroban contracts
         working-directory: contracts
-        run: stellar contract build
+        run: stellar contract build --locked --optimize=false
+
+      - name: Optimize all release WASM files
+        working-directory: contracts
+        run: |
+          wasms=(
+            target/wasm32v1-none/release/canary_guard.wasm
+            target/wasm32v1-none/release/canary_bot_wallet.wasm
+            target/wasm32v1-none/release/canary_rulebook.wasm
+            target/wasm32v1-none/release/canary_policy_observer.wasm
+            target/wasm32v1-none/release/canary_upgrade_manager.wasm
+          )
+          {
+            echo '| Contract | Before (bytes) | After (bytes) |'
+            echo '| --- | ---: | ---: |'
+          } >> "$GITHUB_STEP_SUMMARY"
+          for wasm in "${wasms[@]}"; do
+            test -s "$wasm"
+            optimized="${wasm%.wasm}.optimized.wasm"
+            stellar contract optimize --wasm "$wasm"
+            test -s "$optimized"
+            before=$(wc -c < "$wasm" | tr -d ' ')
+            after=$(wc -c < "$optimized" | tr -d ' ')
+            printf '| %s | %s | %s |\n' "$(basename "$wasm" .wasm)" "$before" "$after" >> "$GITHUB_STEP_SUMMARY"
+            printf '%s: %s -> %s bytes\n' "$(basename "$wasm" .wasm)" "$before" "$after"
+          done
 
       - name: Run Clippy
         working-directory: contracts
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Run Rust tests
         working-directory: contracts
-        run: cargo test --workspace
+        run: cargo test --workspace --all-targets --locked
+
+      - name: Run JavaScript tests
+        working-directory: shadow
+        run: npm test
 
       - name: Check JavaScript syntax
         run: |
-          node --check dashboard/server.js
-          node --check dashboard/public/app.js
-          node --check scripts/bot_simulator.js
+          find dashboard scripts shadow landing/scripts -path '*/node_modules' -prune -o -type f \( -name '*.js' -o -name '*.cjs' \) -print0 | xargs -0 -r -n 1 node --check

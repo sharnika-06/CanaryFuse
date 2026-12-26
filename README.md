@@ -319,6 +319,9 @@ routed across those three contracts; they are not ten deployed wallets.
 ## Project status files
 
 `STATUS.md` contains the detailed implementation and remaining-work inventory. `MIN_STATUS.md` is the concise version.
+The frozen demo boundary is in [docs/CORE_PATH.md](docs/CORE_PATH.md); release
+WASM size and upload-fee evidence is tracked in
+[docs/WASM_SIZES.md](docs/WASM_SIZES.md).
 
 To refresh their source-change timestamp and code/config inventory as files are edited, start the local watcher from the repository root:
 

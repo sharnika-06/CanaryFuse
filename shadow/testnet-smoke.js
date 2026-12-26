@@ -1,5 +1,7 @@
 'use strict';
 
+// Experimental, not connected to promotion.
+
 // Creates a disposable account and contracts on TESTNET only. Never prints the secret.
 const fs = require('node:fs');
 const crypto = require('node:crypto');

@@ -1,5 +1,10 @@
 # Shadow observer
 
+**Experimental, not connected to promotion.** The scripts and test fixtures in
+this directory are outside the frozen demo path; see
+[docs/CORE_PATH.md](../docs/CORE_PATH.md). Do not treat their advisory output as
+promotion evidence.
+
 Run `npm ci` in this directory. Configure `STELLAR_RPC_URL`, `CANARY_BASELINE_CONTRACT`, and `CANARY_CANDIDATE_CONTRACT`, then run `node live.js`. Both deployed contracts must expose `get_snapshot` and `shadow_decision`. Send one JSON object per line on standard input:
 
 ```json
