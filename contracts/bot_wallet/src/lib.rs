@@ -595,8 +595,9 @@ mod test {
         );
         assert_eq!(
             observer.try_record_next(),
-            Err(Ok(ObserverError::RequestNotFound))
+            Err(Ok(ObserverError::RunCutoffChanged))
         );
+        assert_eq!(observer.get_run().unwrap().next_sequence, 2);
         assert_eq!(StatefulPolicyClient::new(&env, &baseline).count(), 0);
         let second_id = BytesN::from_array(&env, &[34; 32]);
         wallet.register_request(&owner, &5, &second_id);
@@ -617,7 +618,10 @@ mod test {
         );
         env.ledger()
             .set_sequence_number(env.ledger().sequence() + 360);
-        assert_eq!(observer.record_next(), (true, true));
+        assert_eq!(
+            observer.try_record_next(),
+            Err(Ok(ObserverError::RunCutoffChanged))
+        );
         assert_eq!(recovery.record_next(), (true, true));
         assert_eq!(
             manager.check_coverage(
@@ -642,12 +646,29 @@ mod test {
             ),
             Err(Ok(ManagerError::InvalidCoverage))
         );
+        assert_eq!(
+            recovery.try_record_next(),
+            Err(Ok(ObserverError::RunCutoffChanged))
+        );
+        assert_eq!(recovery.get_run().unwrap().next_sequence, 3);
+        let regression_observer_id = env.register(PolicyObserver, ());
+        let regression_observer = PolicyObserverClient::new(&env, &regression_observer_id);
+        regression_observer.begin_run(
+            &verifier,
+            &sandbox_id,
+            &sandbox_hash,
+            &wallet_id,
+            &wallet_hash,
+            &router,
+            &router_hash,
+            &reads,
+            &reads_hash,
+        );
         let regression_id = BytesN::from_array(&env, &[37; 32]);
         wallet.register_request(&owner, &11, &regression_id);
         env.ledger()
             .set_sequence_number(env.ledger().sequence() + 1);
-        assert_eq!(observer.record_next(), (false, true));
-        assert_eq!(recovery.record_next(), (false, true));
+        assert_eq!(regression_observer.record_next(), (false, true));
         assert_eq!(
             manager.try_check_coverage(
                 &reads_hash,
@@ -659,7 +680,7 @@ mod test {
             ),
             Err(Ok(ManagerError::InvalidCoverage))
         );
-        let run = observer.get_run().unwrap();
+        let run = regression_observer.get_run().unwrap();
         assert_eq!(run.next_sequence, 4);
         assert_eq!(run.regressions, 1);
         assert_eq!(
@@ -678,15 +699,15 @@ mod test {
         env.ledger()
             .set_sequence_number(env.ledger().sequence() + 361);
         assert_eq!(
-            observer.try_record_next(),
+            regression_observer.try_record_next(),
             Err(Ok(ObserverError::RequestObservationLate))
         );
         wallet.cancel_request(&late_id);
         assert_eq!(
-            observer.try_record_next(),
+            regression_observer.try_record_next(),
             Err(Ok(ObserverError::RequestObservationLate))
         );
-        assert_eq!(observer.get_run().unwrap().next_sequence, 4);
+        assert_eq!(regression_observer.get_run().unwrap().next_sequence, 4);
         let spoof = env.register(SpoofPolicy, ());
         let spoof_hash = wasm_hash(&spoof);
         assert_eq!(

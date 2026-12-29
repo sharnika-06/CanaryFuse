@@ -1,5 +1,6 @@
 #![no_std]
 
+use soroban_sdk::xdr::ToXdr;
 use soroban_sdk::{
     contract, contracterror, contractimpl, contracttype, Address, BytesN, Env, Executable, IntoVal,
     Symbol, Vec,
@@ -404,6 +405,13 @@ impl UpgradeManagerContract {
             .ok_or(Error::Unauthorized)?;
         if proposal.suite != suite || proposal.revision != revision {
             return Err(Error::AntibodiesFailed);
+        }
+        if cases.is_empty() || cases.len() > 16 {
+            return Err(Error::InvalidEvidence);
+        }
+        let actual_suite: BytesN<32> = env.crypto().sha256(&cases.clone().to_xdr(&env)).into();
+        if actual_suite != suite {
+            return Err(Error::InvalidEvidence);
         }
         env.invoke_contract::<()>(
             &observer,
@@ -1080,7 +1088,8 @@ mod test {
                 candidate.executable(),
                 Some(Executable::Wasm(candidate_hash))
             );
-            assert_eq!(suite, BytesN::from_array(&env, &[7; 32]));
+            let actual: BytesN<32> = env.crypto().sha256(&cases.clone().to_xdr(&env)).into();
+            assert_eq!(suite, actual);
             assert_eq!(cases.len(), 1);
             env.storage()
                 .instance()
@@ -1094,6 +1103,17 @@ mod test {
         let s = setup(&env);
         let manager = UpgradeManagerContractClient::new(&env, &s.manager);
         let wallet = env.register(TestWallet, ());
+        let cases = soroban_sdk::vec![
+            &env,
+            AntibodyCase {
+                bot: wallet.clone(),
+                recipient: Address::generate(&env),
+                amount: 1,
+                expected: true
+            }
+        ];
+        let suite: BytesN<32> = env.crypto().sha256(&cases.clone().to_xdr(&env)).into();
+        manager.set_suite(&suite);
         env.as_contract(&wallet, || {
             env.storage()
                 .instance()
@@ -1166,15 +1186,52 @@ mod test {
                 sandbox_hash: hash(&sandbox)
             }
         ];
-        let cases = soroban_sdk::vec![
-            &env,
-            AntibodyCase {
-                bot: wallet,
-                recipient: Address::generate(&env),
-                amount: 1,
-                expected: true
-            }
-        ];
+        let mut changed_cases = cases.clone();
+        let mut changed_case = changed_cases.get(0).unwrap();
+        changed_case.expected = false;
+        changed_cases.set(0, changed_case);
+        assert_eq!(
+            manager.try_check_antibodies(
+                &s.candidate,
+                &observer,
+                &hash(&observer),
+                &sandbox,
+                &hash(&sandbox),
+                &changed_cases
+            ),
+            Err(Ok(Error::InvalidEvidence))
+        );
+        assert_eq!(
+            manager.try_check_antibodies(
+                &s.candidate,
+                &observer,
+                &hash(&observer),
+                &sandbox,
+                &hash(&sandbox),
+                &soroban_sdk::vec![&env]
+            ),
+            Err(Ok(Error::InvalidEvidence))
+        );
+        let mut too_many_cases = cases.clone();
+        for _ in 1..17 {
+            too_many_cases.push_back(cases.get(0).unwrap());
+        }
+        assert_eq!(
+            manager.try_check_antibodies(
+                &s.candidate,
+                &observer,
+                &hash(&observer),
+                &sandbox,
+                &hash(&sandbox),
+                &too_many_cases
+            ),
+            Err(Ok(Error::InvalidEvidence))
+        );
+        assert!(!env.as_contract(&observer, || env
+            .storage()
+            .instance()
+            .get::<_, bool>(&Symbol::new(&env, "called"))
+            .unwrap_or(false)));
         assert_eq!(
             manager.check_evidence_now(
                 &s.candidate,

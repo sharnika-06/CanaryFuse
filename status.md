@@ -2,6 +2,14 @@
 
 This project is a prototype and is not ready to safeguard real funds.
 
+## Latest coverage and antibody work
+
+- The policy observer now rejects `record_next` with `RunCutoffChanged` when the pinned wallet's retirement cutoff differs from the run cutoff, without advancing the run. Integration tests exercise stale runs, a fresh post-cutoff run, regression and late-request handling. This changes the observer WASM hash and error interface; owners must trust the new hash and start new runs after deployment.
+- The manager independently verifies that the ordered policy-case vector is nonempty, has at most 16 cases and hashes to the proposal's current suite before invoking the observer. Tests reject changed, empty and oversized vectors. This remains policy-case verification, not the full guard and manager antibody suite.
+- On testnet, disposable observer `CDZFDSLUSJABH2BS6W2VH54YEMVZN7GDKYQ44U4KQ6B3ILWSOZAPUD5F` was deployed from updated WASM; `get_run` returned none and `record_next` rejected before initialization. This is a limited fail-closed smoke test, not a test of live request coverage, cutoff recovery, antibody execution, promotion or rollback.
+- `cargo test --workspace --locked --offline` passed 41 tests with two existing WASM replay tests ignored; Rust formatting and 12 shadow JavaScript tests passed. Updated manager and observer WASMs built with Stellar CLI. Their deployment requires new executable hash configuration.
+- Complete authenticated coverage of off-chain or rolled-back attempts, synchronized candidate state and full on-chain antibody evidence remain unfinished. Promotion and rollback still return `ExecutionUnavailable`; no full upgrade path was tested on testnet.
+
 ## Latest testnet and verifier update
 
 - Stellar CLI 30.1.0 was downloaded from the official release, SHA-256 verified, and installed locally at `contracts/target/stellar-cli/stellar.exe` (not globally on PATH). `stellar contract build --package canary_guard` built optimized 18,113-byte WASM with SHA-256 `7e8c85232e6f19b315e1ae2fca953893b01abcd708a356da984163fa1e988953`.

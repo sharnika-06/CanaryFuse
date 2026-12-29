@@ -6,6 +6,74 @@ use soroban_sdk::{
     Executable, IntoVal, Symbol, Val, Vec,
 };
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use soroban_sdk::testutils::Address as _;
+
+    #[contract]
+    struct WalletMock;
+
+    #[contractimpl]
+    impl WalletMock {
+        pub fn retired_through(_env: Env) -> u64 {
+            1
+        }
+
+        pub fn request_count(_env: Env) -> u64 {
+            0
+        }
+    }
+
+    #[test]
+    fn changed_cutoff_rejects_without_advancing_run() {
+        let env = Env::default();
+        let wallet = env.register(WalletMock, ());
+        let observer = env.register(PolicyObserver, ());
+        let wallet_hash = match wallet.executable().unwrap() {
+            Executable::Wasm(hash) => hash,
+            _ => panic!("test wallet must have a WASM executable"),
+        };
+        let other = Address::generate(&env);
+        let hash = BytesN::from_array(&env, &[1; 32]);
+        let mut run = CoverageRun {
+            controller: other.clone(),
+            sandbox: other.clone(),
+            sandbox_hash: hash.clone(),
+            wallet,
+            wallet_hash,
+            router: other.clone(),
+            router_hash: hash.clone(),
+            baseline: other.clone(),
+            baseline_hash: hash.clone(),
+            candidate: other,
+            candidate_hash: hash,
+            started_at: 1,
+            cutoff: 0,
+            last_observed_at: 0,
+            next_sequence: 1,
+            regressions: 0,
+        };
+        env.as_contract(&observer, || env.storage().instance().set(&Key::Run, &run));
+        let client = PolicyObserverClient::new(&env, &observer);
+        assert_eq!(client.try_record_next(), Err(Ok(Error::RunCutoffChanged)));
+        assert_eq!(client.get_run(), Some(run.clone()));
+
+        let valid_hash = run.wallet_hash.clone();
+        run.wallet_hash = BytesN::from_array(&env, &[0; 32]);
+        env.as_contract(&observer, || env.storage().instance().set(&Key::Run, &run));
+        assert_eq!(client.try_record_next(), Err(Ok(Error::WalletHashMismatch)));
+        assert_eq!(client.get_run(), Some(run.clone()));
+
+        run.wallet_hash = valid_hash;
+        run.cutoff = 1;
+        run.next_sequence = 2;
+        env.as_contract(&observer, || env.storage().instance().set(&Key::Run, &run));
+        assert_eq!(client.try_record_next(), Err(Ok(Error::RequestNotFound)));
+        assert_eq!(client.get_run(), Some(run));
+    }
+}
+
 #[contracterror]
 #[derive(Copy, Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
 #[repr(u32)]
@@ -28,6 +96,7 @@ pub enum Error {
     RequestObservationLate = 16,
     AntibodyAssertionFailed = 17,
     InvalidAntibodySuite = 18,
+    RunCutoffChanged = 19,
     ShadowDenyDeny = 100,
     ShadowAllowAllow = 103,
 }
@@ -251,7 +320,7 @@ impl PolicyObserver {
         Ok(())
     }
 
-    // One immutable run per observer instance; all indices are processed from one.
+    // One immutable run per observer instance; process each index after the captured cutoff.
     pub fn begin_run(
         env: Env,
         controller: Address,
@@ -338,6 +407,17 @@ impl PolicyObserver {
             .instance()
             .get::<Key, CoverageRun>(&Key::Run)
             .ok_or(Error::RunNotStarted)?;
+        if run.wallet.executable() != Some(Executable::Wasm(run.wallet_hash.clone())) {
+            return Err(Error::WalletHashMismatch);
+        }
+        let cutoff = env.invoke_contract::<u64>(
+            &run.wallet,
+            &Symbol::new(&env, "retired_through"),
+            ().into_val(&env),
+        );
+        if cutoff != run.cutoff {
+            return Err(Error::RunCutoffChanged);
+        }
         let indexed = Self::verify_request_at(
             env.clone(),
             run.wallet.clone(),
