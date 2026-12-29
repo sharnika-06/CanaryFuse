@@ -2,6 +2,15 @@
 
 This project is a prototype and is not ready to safeguard real funds.
 
+## Reconciliation after GitHub pull
+
+The repository previously contained both `STATUS.md` and `status.md`, which cannot coexist on a typical Windows filesystem. The former is preserved as [STATUS-SNAPSHOT.md](STATUS-SNAPSHOT.md); this file remains the primary status. Both documents are historical records of different development paths, and their implementation claims should be checked against the current code and tests before being used for deployment decisions.
+
+- The snapshot describes a three-contract MVP, an upgrade-manager target dispatch, a CLI-driven dashboard, and source-based antibody replay. It reports a successful 27-test CI run at `85156e1`; that run does not establish the health of later changes.
+- This document describes a broader five-contract architecture, a wallet-connected landing dashboard, proposal-bound observer coverage, and promotion and rollback that remain disabled. It also records a successful testnet alarm transaction, while signed end-to-end payments and upgrades remain unverified.
+- These descriptions conflict in places, including upgrade execution, dashboard behavior, testnet evidence, and contract scope. Do not assume either historical statement describes the present build without checking the relevant implementation. The 2026-12-26 scope/build-health notes below describe the latest recorded work; hosted CI for that work was not confirmed in the recorded evidence.
+- Outstanding verification includes current CI, optimized WASM sizes and upload fees, signed testnet payment and authorization, complete shadow and antibody evidence, and an end-to-end upgrade and rollback against a real target. Windows Application Control previously blocked local Rust tests, Clippy, and the Stellar CLI.
+
 ## Scope and build-health update (2026-12-26)
 
 - The frozen demo component boundary is documented in `docs/CORE_PATH.md`. Every JavaScript file under `shadow/` is labeled experimental and not connected to promotion.
