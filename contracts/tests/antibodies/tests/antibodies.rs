@@ -21,7 +21,10 @@ struct Manifest {
 struct Vector {
     id: String,
     name: String,
+    #[serde(default)]
     expected: String,
+    expected_accepted: Option<usize>,
+    expected_total: Option<i128>,
     #[serde(default)]
     payments: Vec<Payment>,
     #[serde(default)]
@@ -134,15 +137,35 @@ fn resolve_address(env: &Env, addresses: &mut HashMap<String, Address>, name: &s
     address
 }
 
-fn guard_result_label(
+trait GuardOutcome {
+    fn label(self) -> &'static str;
+}
+
+impl GuardOutcome for () {
+    fn label(self) -> &'static str {
+        "allowed"
+    }
+}
+
+impl GuardOutcome for bool {
+    fn label(self) -> &'static str {
+        if self {
+            "allowed"
+        } else {
+            "bot_cap_denied"
+        }
+    }
+}
+
+fn guard_result_label<T: GuardOutcome>(
     result: Result<
-        Result<bool, soroban_sdk::ConversionError>,
+        Result<T, soroban_sdk::ConversionError>,
         Result<GuardError, soroban_sdk::InvokeError>,
     >,
 ) -> String {
     match result {
-        Ok(Ok(true)) => "allowed".to_owned(),
-        Ok(Ok(false)) => "bot_cap_denied".to_owned(),
+        Ok(Ok(value)) => value.label().to_owned(),
+        Err(Ok(GuardError::BotLimitExceeded)) => "bot_cap_denied".to_owned(),
         Err(Ok(GuardError::RecipientLimitExceeded)) => "recipient_limit_exceeded".to_owned(),
         Err(Ok(GuardError::RecipientFleetLimitExceeded)) => {
             "recipient_fleet_limit_exceeded".to_owned()
@@ -192,25 +215,37 @@ fn run_guard_vector(vector: &Vector) -> ReplayOutcome {
 }
 
 fn compare_to_expected(vector: &Vector, actual: &ReplayOutcome) -> Result<(), String> {
-    if actual.payment_results != vector.expected_results {
+    if !vector.expected_results.is_empty() && actual.payment_results != vector.expected_results {
         return Err(format!(
             "payment outcomes: actual {:?}, expected {:?}",
             actual.payment_results, vector.expected_results
         ));
     }
-    let expected_state = vector
-        .expected_state
-        .as_ref()
-        .ok_or_else(|| "missing expected_state".to_owned())?;
-    if actual.epoch_used != expected_state.epoch_used
-        || actual.new_recipient_used != expected_state.new_recipient_used
-    {
+    let accepted = actual
+        .payment_results
+        .iter()
+        .filter(|outcome| outcome.as_str() == "allowed")
+        .count();
+    if let Some(expected) = vector.expected_accepted {
+        if accepted != expected {
+            return Err(format!(
+                "accepted payments: actual {accepted}, expected {expected}"
+            ));
+        }
+    } else if vector.expected_results.is_empty() {
+        return Err("missing expected payment outcomes".to_owned());
+    }
+    let (expected_used, expected_recipient_used) = if let Some(state) = &vector.expected_state {
+        (state.epoch_used, state.new_recipient_used)
+    } else if let Some(total) = vector.expected_total {
+        (total, total)
+    } else {
+        return Err("missing expected accounting".to_owned());
+    };
+    if actual.epoch_used != expected_used || actual.new_recipient_used != expected_recipient_used {
         return Err(format!(
             "Guard accounting: actual ({}, {}), expected ({}, {})",
-            actual.epoch_used,
-            actual.new_recipient_used,
-            expected_state.epoch_used,
-            expected_state.new_recipient_used
+            actual.epoch_used, actual.new_recipient_used, expected_used, expected_recipient_used
         ));
     }
     let expected_follow_up = vector
@@ -254,6 +289,27 @@ fn replays_every_payment_vector_against_the_real_guard() {
     assert_eq!(replayed, 4, "expected four payment vectors");
 }
 
+#[contract]
+struct TestPolicy;
+#[contractimpl]
+impl TestPolicy {
+    pub fn allows(_env: Env, _bot: Address, _recipient: Address, _amount: i128) -> bool {
+        true
+    }
+}
+
+#[contract]
+struct TestRouter;
+#[contractimpl]
+impl TestRouter {
+    pub fn initialize(env: Env, manager: Address, _policy: Address, _hash: BytesN<32>) {
+        env.storage().instance().set(&0u32, &manager);
+    }
+    pub fn manager(env: Env) -> Address {
+        env.storage().instance().get(&0u32).unwrap()
+    }
+}
+
 #[test]
 fn alarm_key_cannot_execute_an_existing_ready_upgrade_proposal() {
     let upgrades: Vec<_> = load_vectors()
@@ -273,46 +329,32 @@ fn alarm_key_cannot_execute_an_existing_ready_upgrade_proposal() {
     let owner = Address::generate(&env);
     let alarm = Address::generate(&env);
     let rollback = Address::generate(&env);
-    let target = Address::generate(&env);
-    let current_hash = BytesN::from_array(&env, &[1; 32]);
-    let candidate = BytesN::from_array(&env, &[2; 32]);
+    let verifier = Address::generate(&env);
+    let suite = BytesN::from_array(&env, &[3; 32]);
+    let policy = env.register(TestPolicy, ());
+    let candidate = match policy.executable().expect("policy executable") {
+        soroban_sdk::Executable::Wasm(hash) => hash,
+        _ => panic!("expected WASM policy"),
+    };
+    let current_hash = candidate.clone();
     let contract_id = env.register(UpgradeManagerContract, ());
     let manager = UpgradeManagerContractClient::new(&env, &contract_id);
-
-    let initialize_invocation = MockAuthInvoke {
-        contract: &contract_id,
-        fn_name: "initialize",
-        args: (
-            owner.clone(),
-            rollback.clone(),
-            target.clone(),
-            current_hash.clone(),
-        )
-            .into_val(&env),
-        sub_invokes: &[],
-    };
-    let initialize_auth = [MockAuth {
-        address: &owner,
-        invoke: &initialize_invocation,
-    }];
+    let target = env.register(TestRouter, ());
     manager
-        .mock_auths(&initialize_auth)
-        .initialize(&owner, &rollback, &target, &current_hash);
-
-    let propose_invocation = MockAuthInvoke {
-        contract: &contract_id,
-        fn_name: "propose",
-        args: (candidate.clone(), true, true, attempt.timelock_ledgers).into_val(&env),
-        sub_invokes: &[],
-    };
-    let propose_auth = [MockAuth {
-        address: &owner,
-        invoke: &propose_invocation,
-    }];
+        .mock_all_auths()
+        .initialize(&owner, &rollback, &verifier, &suite, &current_hash);
+    manager.mock_all_auths().bind_target(&target, &policy);
+    // The old vector predates the enforced minimum delay; exercise the real minimum.
+    let delay = attempt.timelock_ledgers.max(360);
     manager
-        .mock_auths(&propose_auth)
-        .propose(&candidate, &true, &true, &attempt.timelock_ledgers);
-    env.ledger().set_sequence_number(attempt.timelock_ledgers);
+        .mock_all_auths()
+        .propose(&candidate, &policy, &delay);
+    let evidence = BytesN::from_array(&env, &[4; 32]);
+    manager
+        .mock_all_auths()
+        .attest(&candidate, &target, &policy, &suite, &evidence, &evidence);
+    env.ledger()
+        .set_sequence_number(env.ledger().sequence() + delay);
 
     let execute_invocation = MockAuthInvoke {
         contract: &contract_id,
@@ -332,6 +374,16 @@ fn alarm_key_cannot_execute_an_existing_ready_upgrade_proposal() {
     };
     assert_eq!(actual, attempt.expected_result);
     assert_eq!(manager.get_last_known_good(), current_hash);
+    assert!(manager.get_proposal(&candidate).is_some());
+    let owner_auth = [MockAuth {
+        address: &owner,
+        invoke: &execute_invocation,
+    }];
+    assert_eq!(
+        manager.mock_auths(&owner_auth).try_execute(&candidate),
+        Err(Ok(canary_upgrade_manager::Error::ExecutionUnavailable))
+    );
+
     println!(
         "[{}] PASS {}: alarm execute was rejected",
         vector.id, vector.name

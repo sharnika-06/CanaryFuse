@@ -2,6 +2,37 @@
 
 This project is a prototype and is not ready to safeguard real funds.
 
+## Latest testnet and verifier update
+
+- Stellar CLI 30.1.0 was downloaded from the official release, SHA-256 verified, and installed locally at `contracts/target/stellar-cli/stellar.exe` (not globally on PATH). `stellar contract build --package canary_guard` built optimized 18,113-byte WASM with SHA-256 `7e8c85232e6f19b315e1ae2fca953893b01abcd708a356da984163fa1e988953`.
+- Disposable testnet guard `CAINUKW6TXO5HX5WAVK6RXGKPLHUAR4NTHOVOSYY725BMMW2MFSQHKPN` was initialized and accepted a signed 30-unit `check_and_record`; its snapshot showed `bot_used=30`, and preview of another 25 rejected with guard error 4 against a cap of 50. Its current snapshot schema was read and the experimental observer compared the guard with itself at ledger 6501896. This is not a payment, cross-version comparison, independent candidate test, or upgrade test. The disposable owner key was not retained.
+- The owner can configure a nonempty list of at most 16 trusted observer WASM hashes and one trusted sandbox hash. Evidence checks enforce these executable hashes, and reconfiguration advances the revision, invalidating existing proposals and rollback attestations. Integrations must configure these hashes and propose anew. Promotion and rollback remain disabled.
+- The verifier's combined check is point-in-time and policy-only. Complete authenticated coverage of unsubmitted or rolled-back attempts, candidate state synchronization, guard/manager antibody vectors, and an on-chain upgrade test remain unfinished. Do not infer full evidence verification from the testnet guard smoke test.
+- `cargo test --workspace --locked --offline` passed 40 tests with two existing candidate-WASM replay tests ignored. `cargo fmt --all -- --check` and 12 shadow JavaScript tests passed. Soroban event deprecation warnings remain.
+
+## Snapshot and evidence review
+
+- The experimental live shadow consumer rejects older or incompatible snapshot schemas, nested type mismatches and observed executable drift. It checks `bot_used` and `new_recipient_blocked`; separate RPC reads and simulations are advisory and are not atomic execution evidence. New tests cover incompatible layouts and drift.
+- A read-only testnet query of guard `CARTP3JSFYPLKV6PPUVYLN5MJDS6K3PCPTBKUD43JDQTMCFMNWKUQVYJ` returned the older snapshot fields at ledger 6501744, and the updated observer rejected that schema. This does not verify the new guard deployment or a live payment.
+- `check_evidence_now` performs the proposal-bound policy-case assertion and registered-wallet coverage check within one verifier-authorized invocation. It makes no attestation and does not enable promotion or rollback. The verifier must trust caller-supplied observer and sandbox hashes. Policy cases do not cover the full guard/manager antibody suite; on-chain coverage cannot prove unsubmitted or rolled-back requests, and candidate state synchronization remains unverified.
+- `cargo test --workspace --locked --offline` passed 40 tests with two existing WASM replay tests ignored; `cargo fmt --all -- --check` and 12 shadow JavaScript tests passed. A current guard WASM build failed because Soroban SDK requires Stellar CLI 30 or later, which is not installed or on PATH. Fresh-WASM and full testnet verification remain outstanding. No new guard was deployed.
+
+## Latest Rust test attempt
+
+- `cargo test --workspace --locked` passes: 39 passed, 0 failed, 2 ignored. The two pre-existing ignored wallet replay tests require candidate WASM inputs. `cargo fmt --all -- --check` and all 10 `node --test shadow/*.test.js` tests also pass. Soroban event API deprecation warnings remain.
+- The guard now tracks each bot's cumulative spending per epoch in persistent storage, resets usage when the epoch changes, and includes bot usage and the new-recipient block in payment snapshots. The snapshot ABI changed; existing deployed contracts and consumers require compatibility and migration review. Tests cover accumulated usage and epoch reset.
+- Legacy guard, wallet, antibody and manager tests were migrated to current interfaces. Tests expecting persistent automatic pause after a rejected transaction now verify rollback behavior. Older manager tests expecting successful switching were replaced with fail-closed assertions, including unchanged state, authorization, evidence and timelock checks. `execute` and `rollback` still return `ExecutionUnavailable` after their preconditions.
+- Shadow JavaScript tests are mocked and do not verify live compatibility with the changed snapshot. Complete authenticated live coverage, full on-chain antibody evidence, atomic promotion and rollback remain unfinished. No testnet deployment or new testnet evidence is claimed.
+
+## Code and test review (2026-12-29)
+
+- The workspace contains five contract crates plus the antibody test crate and pins Soroban SDK 30.1.0. `docs/CORE_PATH.md` defines the demo boundary and excludes experimental shadow scripts from promotion.
+- The landing dashboard implements Varial wallet connection, signed alarm and two-step payment controls, and transaction-status handling. Its promotion and rollback buttons are disabled. A separate `dashboard/` application also exists; do not conflate the two. The historical read-only landing description below is superseded by this review.
+- Upgrade-manager `execute` checks authorization, timelock, attested flags, suite revision and policy executable, then returns `ExecutionUnavailable`; `rollback` similarly checks a rollback attestation and executable but returns `ExecutionUnavailable`. Neither switches the target. Complete authenticated request coverage, proposal-bound antibody verification, atomic promotion and re-attested rollback remain to be implemented and verified.
+- A prior status entry records a successful testnet alarm transaction; this review did not repeat it. Signed end-to-end payment, deployed upgrade and rollback, and cutoff recovery still require testnet verification. Local observer and experimental shadow tests do not establish complete live evidence or promotion readiness.
+- Current checks: `cargo fmt --all -- --check` passed and `node --test shadow/*.test.js` passed 10 tests. `cargo test --workspace --locked` could not resolve `index.crates.io`; offline testing also failed before compilation because locked `proc-macro2` 1.0.109 was missing from the cache. No current Rust test result or testnet result is claimed.
+- `graphify update .` rebuilt the local code graph: 995 nodes, 1,941 edges and 53 communities. The generated graph is ignored by Git; documentation semantic extraction and community labels were not refreshed by this code-only update.
+
 ## Reconciliation after GitHub pull
 
 The repository previously contained both `STATUS.md` and `status.md`, which cannot coexist on a typical Windows filesystem. The former is preserved as [STATUS-SNAPSHOT.md](STATUS-SNAPSHOT.md); this file remains the primary status. Both documents are historical records of different development paths, and their implementation claims should be checked against the current code and tests before being used for deployment decisions.

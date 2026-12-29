@@ -121,10 +121,11 @@ pub enum Key {
     Verifier,
     Suite,
     Revision,
-    Target,
     LastKnownGoodPolicy,
     RollbackAttestation,
     Wallets,
+    TrustedObserverHashes,
+    TrustedSandboxHash,
 }
 
 const MIN_TIMELOCK: u32 = 360;
@@ -132,6 +133,15 @@ const MAX_WALLETS: u32 = 16;
 
 #[contract]
 pub struct UpgradeManagerContract;
+
+fn trusted_observer(env: &Env, hash: &BytesN<32>) -> bool {
+    env.storage()
+        .instance()
+        .get::<Key, Vec<BytesN<32>>>(&Key::TrustedObserverHashes)
+        .map_or(false, |hashes| {
+            hashes.iter().any(|trusted| trusted == *hash)
+        })
+}
 
 fn check_coverage_inner(
     env: &Env,
@@ -143,6 +153,15 @@ fn check_coverage_inner(
     wallet_hash: BytesN<32>,
     sandbox_hash: BytesN<32>,
 ) -> Result<u64, Error> {
+    if !trusted_observer(env, &observer_hash)
+        || env
+            .storage()
+            .instance()
+            .get::<Key, BytesN<32>>(&Key::TrustedSandboxHash)
+            != Some(sandbox_hash.clone())
+    {
+        return Err(Error::InvalidCoverage);
+    }
     let proposal = env
         .storage()
         .instance()
@@ -223,8 +242,120 @@ fn check_coverage_inner(
         .ok_or(Error::InvalidCoverage)
 }
 
+fn check_all_coverage_inner(
+    env: &Env,
+    verifier: &Address,
+    candidate: BytesN<32>,
+    evidence: Vec<WalletEvidence>,
+) -> Result<u64, Error> {
+    let wallets = env
+        .storage()
+        .instance()
+        .get::<Key, Vec<ManagedWallet>>(&Key::Wallets)
+        .ok_or(Error::Unauthorized)?;
+    if wallets.is_empty() || wallets.len() != evidence.len() {
+        return Err(Error::InvalidCoverage);
+    }
+    let proposal = env
+        .storage()
+        .instance()
+        .get::<Key, Proposal>(&Key::Proposal(candidate.clone()))
+        .ok_or(Error::UnknownProposal)?;
+    if proposal.cutoffs.len() != wallets.len() {
+        return Err(Error::InvalidCoverage);
+    }
+    let mut total = 0u64;
+    for index in 0..wallets.len() {
+        let registered = wallets.get(index).ok_or(Error::InvalidCoverage)?;
+        let item = evidence.get(index).ok_or(Error::InvalidCoverage)?;
+        if registered.wallet != item.wallet {
+            return Err(Error::InvalidCoverage);
+        }
+        let count = check_coverage_inner(
+            env,
+            verifier,
+            candidate.clone(),
+            item.observer,
+            item.observer_hash,
+            registered.wallet,
+            registered.hash,
+            item.sandbox_hash,
+        )?;
+        total = total.checked_add(count).ok_or(Error::InvalidCoverage)?;
+    }
+    Ok(total)
+}
+
 #[contractimpl]
 impl UpgradeManagerContract {
+    // Changing trusted executables advances the suite revision, invalidating prior proposals.
+    pub fn set_evidence_hashes(
+        env: Env,
+        observer_hashes: Vec<BytesN<32>>,
+        sandbox_hash: BytesN<32>,
+    ) -> Result<(), Error> {
+        let owner = env
+            .storage()
+            .instance()
+            .get::<Key, Address>(&Key::Owner)
+            .ok_or(Error::Unauthorized)?;
+        owner.require_auth();
+        let zero = BytesN::from_array(&env, &[0; 32]);
+        if observer_hashes.is_empty()
+            || observer_hashes.len() > MAX_WALLETS
+            || observer_hashes.iter().any(|hash| hash == zero)
+            || sandbox_hash == zero
+        {
+            return Err(Error::InvalidEvidence);
+        }
+        let revision = env
+            .storage()
+            .instance()
+            .get::<Key, u32>(&Key::Revision)
+            .ok_or(Error::Unauthorized)?
+            .checked_add(1)
+            .ok_or(Error::InvalidEvidence)?;
+        env.storage()
+            .instance()
+            .set(&Key::TrustedObserverHashes, &observer_hashes);
+        env.storage()
+            .instance()
+            .set(&Key::TrustedSandboxHash, &sandbox_hash);
+        env.storage().instance().set(&Key::Revision, &revision);
+        env.storage().instance().extend_ttl(100_000, 100_000);
+        Ok(())
+    }
+    // Point-in-time verifier check only: it creates no attestation and does not enable execution.
+    // Observer and sandbox hashes must match the owner's trusted configuration.
+    // Policy-only cases do not cover the full antibody suite or failed/unsubmitted requests.
+    pub fn check_evidence_now(
+        env: Env,
+        candidate: BytesN<32>,
+        evidence: Vec<WalletEvidence>,
+        observer: Address,
+        observer_hash: BytesN<32>,
+        sandbox: Address,
+        sandbox_hash: BytesN<32>,
+        cases: Vec<AntibodyCase>,
+    ) -> Result<u64, Error> {
+        // Check coverage last so it reflects any effects of the observer's suite call.
+        Self::check_antibodies(
+            env.clone(),
+            candidate.clone(),
+            observer,
+            observer_hash,
+            sandbox,
+            sandbox_hash,
+            cases,
+        )?;
+        let verifier = env
+            .storage()
+            .instance()
+            .get::<Key, Address>(&Key::Verifier)
+            .ok_or(Error::Unauthorized)?;
+        check_all_coverage_inner(&env, &verifier, candidate, evidence)
+    }
+
     // Runs the proposal's hashed policy-case vector; does not attest the complete antibody system.
     pub fn check_antibodies(
         env: Env,
@@ -241,6 +372,16 @@ impl UpgradeManagerContract {
             .get::<Key, Address>(&Key::Verifier)
             .ok_or(Error::Unauthorized)?;
         verifier.require_auth();
+        if !trusted_observer(&env, &observer_hash)
+            || env
+                .storage()
+                .instance()
+                .get::<Key, BytesN<32>>(&Key::TrustedSandboxHash)
+                != Some(sandbox_hash.clone())
+            || sandbox.executable() != Some(Executable::Wasm(sandbox_hash.clone()))
+        {
+            return Err(Error::InvalidEvidence);
+        }
         let proposal = env
             .storage()
             .instance()
@@ -353,42 +494,7 @@ impl UpgradeManagerContract {
             .get::<Key, Address>(&Key::Verifier)
             .ok_or(Error::Unauthorized)?;
         verifier.require_auth();
-        let wallets = env
-            .storage()
-            .instance()
-            .get::<Key, Vec<ManagedWallet>>(&Key::Wallets)
-            .ok_or(Error::Unauthorized)?;
-        if wallets.is_empty() || wallets.len() != evidence.len() {
-            return Err(Error::InvalidCoverage);
-        }
-        let proposal = env
-            .storage()
-            .instance()
-            .get::<Key, Proposal>(&Key::Proposal(candidate.clone()))
-            .ok_or(Error::UnknownProposal)?;
-        if proposal.cutoffs.len() != wallets.len() {
-            return Err(Error::InvalidCoverage);
-        }
-        let mut total = 0u64;
-        for index in 0..wallets.len() {
-            let registered = wallets.get(index).ok_or(Error::InvalidCoverage)?;
-            let item = evidence.get(index).ok_or(Error::InvalidCoverage)?;
-            if registered.wallet != item.wallet {
-                return Err(Error::InvalidCoverage);
-            }
-            let count = check_coverage_inner(
-                &env,
-                &verifier,
-                candidate.clone(),
-                item.observer,
-                item.observer_hash,
-                registered.wallet,
-                registered.hash,
-                item.sandbox_hash,
-            )?;
-            total = total.checked_add(count).ok_or(Error::InvalidCoverage)?;
-        }
-        Ok(total)
+        check_all_coverage_inner(&env, &verifier, candidate, evidence)
     }
 
     // Verifies a single wallet at the current ledger; this does not attest or enable execution.
@@ -824,359 +930,430 @@ impl UpgradeManagerContract {
 #[cfg(test)]
 mod test {
     use super::*;
-    use soroban_sdk::testutils::{Address as _, Ledger as _, MockAuth, MockAuthInvoke};
+    use soroban_sdk::testutils::{Address as _, Ledger as _};
 
-    macro_rules! call_as {
-        ($client:expr, $contract_id:expr, $address:expr, $fn_name:expr, $args:expr, $call:expr) => {{
-            let invocation = MockAuthInvoke {
-                contract: $contract_id,
-                fn_name: $fn_name,
-                args: $args,
-                sub_invokes: &[],
-            };
-            let auths = [MockAuth {
-                address: $address,
-                invoke: &invocation,
-            }];
-            let authorized_client = ($client).mock_auths(&auths);
-            ($call)(&authorized_client)
-        }};
+    #[contract]
+    struct InitialPolicy;
+    #[contractimpl]
+    impl InitialPolicy {
+        pub fn allows(_env: Env) -> bool {
+            true
+        }
     }
-
-    #[derive(Clone)]
+    #[contract]
+    struct CandidatePolicy;
+    #[contractimpl]
+    impl CandidatePolicy {
+        pub fn allows(_env: Env) -> bool {
+            false
+        }
+    }
     #[contracttype]
-    enum TargetKey {
+    #[derive(Clone)]
+    enum RouterKey {
         Manager,
-        CurrentWasmHash,
-        UpgradeCalls,
+        Policy,
+        Hash,
+    }
+    #[contract]
+    struct Router;
+    #[contractimpl]
+    impl Router {
+        pub fn initialize(env: Env, manager: Address, policy: Address, hash: BytesN<32>) {
+            env.storage().instance().set(&RouterKey::Manager, &manager);
+            env.storage().instance().set(&RouterKey::Policy, &policy);
+            env.storage().instance().set(&RouterKey::Hash, &hash);
+        }
+        pub fn manager(env: Env) -> Address {
+            env.storage().instance().get(&RouterKey::Manager).unwrap()
+        }
+        pub fn policy(env: Env) -> Address {
+            env.storage().instance().get(&RouterKey::Policy).unwrap()
+        }
+        pub fn hash(env: Env) -> BytesN<32> {
+            env.storage().instance().get(&RouterKey::Hash).unwrap()
+        }
+    }
+    fn hash(address: &Address) -> BytesN<32> {
+        match address.executable().unwrap() {
+            Executable::Wasm(hash) => hash,
+            _ => panic!("expected wasm"),
+        }
+    }
+    struct Setup {
+        manager: Address,
+        verifier: Address,
+        router: Address,
+        initial: Address,
+        initial_hash: BytesN<32>,
+        policy: Address,
+        candidate: BytesN<32>,
+        suite: BytesN<32>,
+    }
+    fn setup(env: &Env) -> Setup {
+        env.mock_all_auths();
+        let owner = Address::generate(env);
+        let rollback = Address::generate(env);
+        let verifier = Address::generate(env);
+        let initial = env.register(InitialPolicy, ());
+        let initial_hash = hash(&initial);
+        let policy = env.register(CandidatePolicy, ());
+        let candidate = hash(&policy);
+        let suite = BytesN::from_array(env, &[7; 32]);
+        let manager = env.register(UpgradeManagerContract, ());
+        let router = env.register(Router, ());
+        let client = UpgradeManagerContractClient::new(env, &manager);
+        client.initialize(&owner, &rollback, &verifier, &suite, &initial_hash);
+        client.bind_target(&router, &initial);
+        Setup {
+            manager,
+            verifier,
+            router,
+            initial,
+            initial_hash,
+            policy,
+            candidate,
+            suite,
+        }
+    }
+    fn propose(env: &Env, s: &Setup) {
+        UpgradeManagerContractClient::new(env, &s.manager).propose(&s.candidate, &s.policy, &360);
+    }
+    fn attest(env: &Env, s: &Setup) {
+        let evidence = BytesN::from_array(env, &[8; 32]);
+        UpgradeManagerContractClient::new(env, &s.manager).attest(
+            &s.candidate,
+            &s.router,
+            &s.policy,
+            &s.suite,
+            &evidence,
+            &evidence,
+        );
     }
 
     #[contract]
-    struct UpgradeTargetMock;
-
+    struct TestWallet;
     #[contractimpl]
-    impl UpgradeTargetMock {
-        pub fn __constructor(env: Env, manager: Address, initial_hash: BytesN<32>) {
-            env.storage().instance().set(&TargetKey::Manager, &manager);
+    impl TestWallet {
+        pub fn get_rulebook(env: Env) -> Address {
             env.storage()
                 .instance()
-                .set(&TargetKey::CurrentWasmHash, &initial_hash);
-            env.storage()
-                .instance()
-                .set(&TargetKey::UpgradeCalls, &0_u32);
-        }
-
-        pub fn upgrade(env: Env, wasm_hash: BytesN<32>) {
-            let manager = env
-                .storage()
-                .instance()
-                .get::<TargetKey, Address>(&TargetKey::Manager)
-                .unwrap();
-            manager.require_auth();
-            env.storage()
-                .instance()
-                .set(&TargetKey::CurrentWasmHash, &wasm_hash);
-            let calls = env
-                .storage()
-                .instance()
-                .get::<TargetKey, u32>(&TargetKey::UpgradeCalls)
-                .unwrap();
-            env.storage()
-                .instance()
-                .set(&TargetKey::UpgradeCalls, &(calls + 1));
-        }
-
-        pub fn current_wasm_hash(env: Env) -> BytesN<32> {
-            env.storage()
-                .instance()
-                .get(&TargetKey::CurrentWasmHash)
+                .get(&Symbol::new(&env, "router"))
                 .unwrap()
         }
-
-        pub fn upgrade_calls(env: Env) -> u32 {
+        pub fn retired_through(_env: Env) -> u64 {
+            0
+        }
+        pub fn request_count(env: Env) -> u64 {
             env.storage()
                 .instance()
-                .get(&TargetKey::UpgradeCalls)
-                .unwrap()
+                .get(&Symbol::new(&env, "count"))
+                .unwrap_or(0)
         }
     }
 
-    struct Setup {
-        manager_id: Address,
-        target_id: Address,
-        owner: Address,
-        rollback: Address,
-        initial_hash: BytesN<32>,
+    #[contract]
+    struct TestSandbox;
+    #[contractimpl]
+    impl TestSandbox {
+        pub fn ping(_env: Env) {}
     }
 
-    fn setup(env: &Env) -> Setup {
-        let manager_id = env.register(UpgradeManagerContract, ());
-        let owner = Address::generate(env);
-        let rollback = Address::generate(env);
-        let initial_hash = BytesN::from_array(env, &[1; 32]);
-        let target_id = env.register(UpgradeTargetMock, (&manager_id, &initial_hash));
-        let manager = UpgradeManagerContractClient::new(env, &manager_id);
-        call_as!(
-            &manager,
-            &manager_id,
-            &owner,
-            "initialize",
-            (
-                owner.clone(),
-                rollback.clone(),
-                target_id.clone(),
-                initial_hash.clone()
-            )
-                .into_val(env),
-            |client: &UpgradeManagerContractClient<'_>| client.initialize(
-                &owner,
-                &rollback,
-                &target_id,
-                &initial_hash
-            )
-        );
-        Setup {
-            manager_id,
-            target_id,
-            owner,
-            rollback,
-            initial_hash,
+    #[contract]
+    struct TestObserver;
+    #[contractimpl]
+    impl TestObserver {
+        pub fn get_run(env: Env) -> Option<CoverageRun> {
+            env.storage().instance().get(&Symbol::new(&env, "run"))
         }
-    }
-
-    fn candidate(env: &Env, byte: u8) -> BytesN<32> {
-        BytesN::from_array(env, &[byte; 32])
+        pub fn assert_suite(
+            env: Env,
+            sandbox: Address,
+            sandbox_hash: BytesN<32>,
+            candidate: Address,
+            candidate_hash: BytesN<32>,
+            suite: BytesN<32>,
+            cases: Vec<AntibodyCase>,
+        ) {
+            assert_eq!(sandbox.executable(), Some(Executable::Wasm(sandbox_hash)));
+            assert_eq!(
+                candidate.executable(),
+                Some(Executable::Wasm(candidate_hash))
+            );
+            assert_eq!(suite, BytesN::from_array(&env, &[7; 32]));
+            assert_eq!(cases.len(), 1);
+            env.storage()
+                .instance()
+                .set(&Symbol::new(&env, "called"), &true);
+        }
     }
 
     #[test]
-    fn proposal_gates_and_zero_timelock_are_rejected() {
+    fn combined_check_requires_both_policy_and_current_roster_coverage() {
         let env = Env::default();
-        let setup = setup(&env);
-        let manager = UpgradeManagerContractClient::new(&env, &setup.manager_id);
-        let hash = candidate(&env, 2);
-
+        let s = setup(&env);
+        let manager = UpgradeManagerContractClient::new(&env, &s.manager);
+        let wallet = env.register(TestWallet, ());
+        env.as_contract(&wallet, || {
+            env.storage()
+                .instance()
+                .set(&Symbol::new(&env, "router"), &s.router);
+        });
+        let sandbox = env.register(TestSandbox, ());
+        let observer = env.register(TestObserver, ());
+        assert!(manager
+            .mock_auths(&[])
+            .try_set_evidence_hashes(&soroban_sdk::vec![&env, hash(&observer)], &hash(&sandbox))
+            .is_err());
         assert_eq!(
-            call_as!(
-                &manager,
-                &setup.manager_id,
-                &setup.owner,
-                "propose",
-                (hash.clone(), false, true, 10_u32).into_val(&env),
-                |client: &UpgradeManagerContractClient<'_>| client
-                    .try_propose(&hash, &false, &true, &10)
+            manager.try_set_evidence_hashes(&soroban_sdk::vec![&env], &hash(&sandbox)),
+            Err(Ok(Error::InvalidEvidence))
+        );
+        let mut too_many = soroban_sdk::Vec::new(&env);
+        for _ in 0..=MAX_WALLETS {
+            too_many.push_back(hash(&observer));
+        }
+        assert_eq!(
+            manager.try_set_evidence_hashes(&too_many, &hash(&sandbox)),
+            Err(Ok(Error::InvalidEvidence))
+        );
+        assert_eq!(
+            manager.try_set_evidence_hashes(
+                &soroban_sdk::vec![&env, BytesN::from_array(&env, &[0; 32])],
+                &hash(&sandbox)
+            ),
+            Err(Ok(Error::InvalidEvidence))
+        );
+        manager.set_evidence_hashes(&soroban_sdk::vec![&env, hash(&observer)], &hash(&sandbox));
+        manager.register_wallet(&wallet, &hash(&wallet));
+        propose(&env, &s);
+        let proposed_at = env.ledger().sequence();
+        env.ledger().set_sequence_number(proposed_at + 2);
+        env.as_contract(&wallet, || {
+            env.storage()
+                .instance()
+                .set(&Symbol::new(&env, "count"), &1u64);
+        });
+        let run = CoverageRun {
+            controller: s.verifier.clone(),
+            sandbox: sandbox.clone(),
+            sandbox_hash: hash(&sandbox),
+            wallet: wallet.clone(),
+            wallet_hash: hash(&wallet),
+            router: s.router.clone(),
+            router_hash: hash(&s.router),
+            baseline: s.initial.clone(),
+            baseline_hash: s.initial_hash.clone(),
+            candidate: s.policy.clone(),
+            candidate_hash: s.candidate.clone(),
+            started_at: proposed_at + 1,
+            cutoff: 0,
+            last_observed_at: proposed_at + 2,
+            next_sequence: 2,
+            regressions: 0,
+        };
+        env.as_contract(&observer, || {
+            env.storage()
+                .instance()
+                .set(&Symbol::new(&env, "run"), &run);
+        });
+        let evidence = soroban_sdk::vec![
+            &env,
+            WalletEvidence {
+                wallet: wallet.clone(),
+                observer: observer.clone(),
+                observer_hash: hash(&observer),
+                sandbox_hash: hash(&sandbox)
+            }
+        ];
+        let cases = soroban_sdk::vec![
+            &env,
+            AntibodyCase {
+                bot: wallet,
+                recipient: Address::generate(&env),
+                amount: 1,
+                expected: true
+            }
+        ];
+        assert_eq!(
+            manager.check_evidence_now(
+                &s.candidate,
+                &evidence,
+                &observer,
+                &hash(&observer),
+                &sandbox,
+                &hash(&sandbox),
+                &cases
+            ),
+            1
+        );
+        assert!(env.as_contract(&observer, || env
+            .storage()
+            .instance()
+            .get::<_, bool>(&Symbol::new(&env, "called"))
+            .unwrap_or(false)));
+        assert!(
+            !manager
+                .get_proposal(&s.candidate)
+                .unwrap()
+                .antibodies_passed
+        );
+        assert_eq!(
+            manager.try_check_evidence_now(
+                &s.candidate,
+                &soroban_sdk::vec![&env],
+                &observer,
+                &hash(&observer),
+                &sandbox,
+                &hash(&sandbox),
+                &cases
+            ),
+            Err(Ok(Error::InvalidCoverage))
+        );
+        let wrong_hash = BytesN::from_array(&env, &[99; 32]);
+        assert_eq!(
+            manager.try_check_evidence_now(
+                &s.candidate,
+                &evidence,
+                &observer,
+                &wrong_hash,
+                &sandbox,
+                &hash(&sandbox),
+                &cases
+            ),
+            Err(Ok(Error::InvalidEvidence))
+        );
+        assert_eq!(
+            manager.try_check_evidence_now(
+                &s.candidate,
+                &evidence,
+                &observer,
+                &hash(&observer),
+                &sandbox,
+                &wrong_hash,
+                &cases
+            ),
+            Err(Ok(Error::InvalidEvidence))
+        );
+        let mut wrong_evidence = evidence.clone();
+        let mut first = wrong_evidence.get(0).unwrap();
+        first.sandbox_hash = wrong_hash;
+        wrong_evidence.set(0, first);
+        assert_eq!(
+            manager.try_check_all_coverage(&s.candidate, &wrong_evidence),
+            Err(Ok(Error::InvalidCoverage))
+        );
+        assert!(manager
+            .mock_auths(&[])
+            .try_check_evidence_now(
+                &s.candidate,
+                &evidence,
+                &observer,
+                &hash(&observer),
+                &sandbox,
+                &hash(&sandbox),
+                &cases
+            )
+            .is_err());
+        manager.set_evidence_hashes(&soroban_sdk::vec![&env, hash(&observer)], &hash(&sandbox));
+        assert_eq!(
+            manager.try_check_evidence_now(
+                &s.candidate,
+                &evidence,
+                &observer,
+                &hash(&observer),
+                &sandbox,
+                &hash(&sandbox),
+                &cases
             ),
             Err(Ok(Error::AntibodiesFailed))
         );
+    }
+    #[test]
+    fn proposal_rejects_wrong_hash_and_insufficient_timelock() {
+        let env = Env::default();
+        let s = setup(&env);
+        let m = UpgradeManagerContractClient::new(&env, &s.manager);
         assert_eq!(
-            call_as!(
-                &manager,
-                &setup.manager_id,
-                &setup.owner,
-                "propose",
-                (hash.clone(), true, false, 10_u32).into_val(&env),
-                |client: &UpgradeManagerContractClient<'_>| client
-                    .try_propose(&hash, &true, &false, &10)
-            ),
-            Err(Ok(Error::NotShadowPassed))
+            m.try_propose(&s.initial_hash, &s.policy, &360),
+            Err(Ok(Error::PolicyHashMismatch))
         );
         assert_eq!(
-            call_as!(
-                &manager,
-                &setup.manager_id,
-                &setup.owner,
-                "propose",
-                (hash.clone(), true, true, 0_u32).into_val(&env),
-                |client: &UpgradeManagerContractClient<'_>| client
-                    .try_propose(&hash, &true, &true, &0)
-            ),
+            m.try_propose(&s.candidate, &s.policy, &0),
             Err(Ok(Error::InvalidTimelock))
         );
-
-        let target = UpgradeTargetMockClient::new(&env, &setup.target_id);
-        assert_eq!(target.upgrade_calls(), 0);
+        assert!(m.get_proposal(&s.candidate).is_none());
     }
-
     #[test]
     fn execution_before_timelock_is_rejected() {
         let env = Env::default();
-        let setup = setup(&env);
-        let manager = UpgradeManagerContractClient::new(&env, &setup.manager_id);
-        let hash = candidate(&env, 2);
-        env.ledger().set_sequence_number(10);
-        call_as!(
-            &manager,
-            &setup.manager_id,
-            &setup.owner,
-            "propose",
-            (hash.clone(), true, true, 3_u32).into_val(&env),
-            |client: &UpgradeManagerContractClient<'_>| client.propose(&hash, &true, &true, &3)
-        );
-
-        env.ledger().set_sequence_number(12);
+        let s = setup(&env);
+        propose(&env, &s);
+        attest(&env, &s);
         assert_eq!(
-            call_as!(
-                &manager,
-                &setup.manager_id,
-                &setup.owner,
-                "execute",
-                (hash.clone(),).into_val(&env),
-                |client: &UpgradeManagerContractClient<'_>| client.try_execute(&hash)
-            ),
+            UpgradeManagerContractClient::new(&env, &s.manager).try_execute(&s.candidate),
             Err(Ok(Error::TimelockNotElapsed))
         );
-        assert_eq!(
-            UpgradeTargetMockClient::new(&env, &setup.target_id).upgrade_calls(),
-            0
-        );
+        assert_eq!(RouterClient::new(&env, &s.router).policy(), s.initial);
     }
-
     #[test]
-    fn execution_upgrades_target_and_cannot_be_repeated() {
+    fn unattested_proposal_cannot_execute() {
         let env = Env::default();
-        let setup = setup(&env);
-        let manager = UpgradeManagerContractClient::new(&env, &setup.manager_id);
-        let target = UpgradeTargetMockClient::new(&env, &setup.target_id);
-        let hash = candidate(&env, 2);
-
-        call_as!(
-            &manager,
-            &setup.manager_id,
-            &setup.owner,
-            "propose",
-            (hash.clone(), true, true, 1_u32).into_val(&env),
-            |client: &UpgradeManagerContractClient<'_>| client.propose(&hash, &true, &true, &1)
-        );
-        env.ledger().set_sequence_number(1);
+        let s = setup(&env);
+        propose(&env, &s);
+        env.ledger()
+            .set_sequence_number(env.ledger().sequence() + 360);
         assert_eq!(
-            call_as!(
-                &manager,
-                &setup.manager_id,
-                &setup.owner,
-                "execute",
-                (hash.clone(),).into_val(&env),
-                |client: &UpgradeManagerContractClient<'_>| client.try_execute(&hash)
-            ),
-            Ok(Ok(hash.clone()))
+            UpgradeManagerContractClient::new(&env, &s.manager).try_execute(&s.candidate),
+            Err(Ok(Error::AntibodiesFailed))
         );
-        assert_eq!(target.current_wasm_hash(), hash);
-        assert_eq!(manager.get_current_wasm_hash(), hash);
-        assert_eq!(manager.get_last_known_good(), setup.initial_hash);
-        assert_eq!(target.upgrade_calls(), 1);
-        assert_eq!(
-            call_as!(
-                &manager,
-                &setup.manager_id,
-                &setup.owner,
-                "execute",
-                (candidate(&env, 2),).into_val(&env),
-                |client: &UpgradeManagerContractClient<'_>| {
-                    client.try_execute(&candidate(&env, 2))
-                }
-            ),
-            Err(Ok(Error::UnknownProposal))
-        );
-        assert_eq!(target.upgrade_calls(), 1);
+        assert_eq!(RouterClient::new(&env, &s.router).policy(), s.initial);
     }
-
     #[test]
-    fn wrong_keys_cannot_execute_or_rollback() {
+    fn unauthorized_execute_and_rollback_are_rejected() {
         let env = Env::default();
-        let setup = setup(&env);
-        let manager = UpgradeManagerContractClient::new(&env, &setup.manager_id);
-        let hash = candidate(&env, 2);
-
-        call_as!(
-            &manager,
-            &setup.manager_id,
-            &setup.owner,
-            "propose",
-            (hash.clone(), true, true, 1_u32).into_val(&env),
-            |client: &UpgradeManagerContractClient<'_>| client.propose(&hash, &true, &true, &1)
-        );
-        assert!(call_as!(
-            &manager,
-            &setup.manager_id,
-            &setup.rollback,
-            "execute",
-            (hash.clone(),).into_val(&env),
-            |client: &UpgradeManagerContractClient<'_>| client.try_execute(&hash)
-        )
-        .is_err());
-        assert!(call_as!(
-            &manager,
-            &setup.manager_id,
-            &setup.owner,
-            "rollback",
-            ().into_val(&env),
-            |client: &UpgradeManagerContractClient<'_>| client.try_rollback()
-        )
-        .is_err());
-
-        assert_eq!(
-            UpgradeTargetMockClient::new(&env, &setup.target_id).upgrade_calls(),
-            0
-        );
+        let s = setup(&env);
+        propose(&env, &s);
+        attest(&env, &s);
+        env.ledger()
+            .set_sequence_number(env.ledger().sequence() + 360);
+        let m = UpgradeManagerContractClient::new(&env, &s.manager);
+        let evidence = BytesN::from_array(&env, &[9; 32]);
+        m.attest_rollback(&s.router, &s.initial, &s.initial_hash, &s.suite, &evidence);
+        let execution = m.mock_auths(&[]).try_execute(&s.candidate);
+        let rollback = m.mock_auths(&[]).try_rollback();
+        assert!(execution.is_err());
+        assert_ne!(execution, Err(Ok(Error::ExecutionUnavailable)));
+        assert!(rollback.is_err());
+        assert_ne!(rollback, Err(Ok(Error::ExecutionUnavailable)));
+        assert_eq!(RouterClient::new(&env, &s.router).policy(), s.initial);
     }
-
     #[test]
-    fn rollback_restores_only_the_recorded_last_known_good_hash() {
+    fn attested_execution_fails_closed_and_preserves_target() {
         let env = Env::default();
-        let setup = setup(&env);
-        let manager = UpgradeManagerContractClient::new(&env, &setup.manager_id);
-        let target = UpgradeTargetMockClient::new(&env, &setup.target_id);
-        let first = candidate(&env, 2);
-        let second = candidate(&env, 3);
-
-        call_as!(
-            &manager,
-            &setup.manager_id,
-            &setup.owner,
-            "propose",
-            (first.clone(), true, true, 1_u32).into_val(&env),
-            |client: &UpgradeManagerContractClient<'_>| client.propose(&first, &true, &true, &1)
-        );
-        env.ledger().set_sequence_number(1);
-        call_as!(
-            &manager,
-            &setup.manager_id,
-            &setup.owner,
-            "execute",
-            (first.clone(),).into_val(&env),
-            |client: &UpgradeManagerContractClient<'_>| client.execute(&first)
-        );
-        call_as!(
-            &manager,
-            &setup.manager_id,
-            &setup.owner,
-            "propose",
-            (second.clone(), true, true, 1_u32).into_val(&env),
-            |client: &UpgradeManagerContractClient<'_>| client.propose(&second, &true, &true, &1)
-        );
-        env.ledger().set_sequence_number(2);
-        call_as!(
-            &manager,
-            &setup.manager_id,
-            &setup.owner,
-            "execute",
-            (second.clone(),).into_val(&env),
-            |client: &UpgradeManagerContractClient<'_>| client.execute(&second)
-        );
-
-        assert_eq!(manager.get_last_known_good(), first);
-        assert_eq!(target.current_wasm_hash(), candidate(&env, 3));
+        let s = setup(&env);
+        propose(&env, &s);
+        attest(&env, &s);
+        env.ledger()
+            .set_sequence_number(env.ledger().sequence() + 360);
+        let m = UpgradeManagerContractClient::new(&env, &s.manager);
         assert_eq!(
-            call_as!(
-                &manager,
-                &setup.manager_id,
-                &setup.rollback,
-                "rollback",
-                ().into_val(&env),
-                |client: &UpgradeManagerContractClient<'_>| client.try_rollback()
-            ),
-            Ok(Ok(first.clone()))
+            m.try_execute(&s.candidate),
+            Err(Ok(Error::ExecutionUnavailable))
         );
-        assert_eq!(target.current_wasm_hash(), first);
-        assert_eq!(manager.get_current_wasm_hash(), first);
-        assert_eq!(target.upgrade_calls(), 3);
+        assert_eq!(RouterClient::new(&env, &s.router).policy(), s.initial);
+        assert_eq!(RouterClient::new(&env, &s.router).hash(), s.initial_hash);
+        assert!(m.get_proposal(&s.candidate).is_some());
+    }
+    #[test]
+    fn attested_rollback_fails_closed_and_preserves_target() {
+        let env = Env::default();
+        let s = setup(&env);
+        let m = UpgradeManagerContractClient::new(&env, &s.manager);
+        let evidence = BytesN::from_array(&env, &[9; 32]);
+        m.attest_rollback(&s.router, &s.initial, &s.initial_hash, &s.suite, &evidence);
+        assert_eq!(m.try_rollback(), Err(Ok(Error::ExecutionUnavailable)));
+        assert_eq!(RouterClient::new(&env, &s.router).policy(), s.initial);
+        assert_eq!(RouterClient::new(&env, &s.router).hash(), s.initial_hash);
     }
 }

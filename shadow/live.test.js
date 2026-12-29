@@ -3,8 +3,8 @@
 // Experimental, not connected to promotion.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { Keypair, StrKey, Account, Address, Contract, TransactionBuilder, Networks, nativeToScVal } = require('@stellar/stellar-sdk');
-const { compare } = require('./live');
+const { Keypair, StrKey, Account, Address, Contract, TransactionBuilder, Networks, nativeToScVal, contract } = require('@stellar/stellar-sdk');
+const { compare, snapshotSchema } = require('./live');
 const { submitObservedPayment } = require('./observed-wallet');
 const { verifyPolicy } = require('./verify-policy');
 const { comparePolicy } = require('./policy-live');
@@ -15,14 +15,26 @@ const { requestHash } = require('./request-id');
 const { scanDirectCalls } = require('./ledger-scan');
 const { auditIncludedCoverage } = require('./audit-included-coverage');
 
-test('compares both contracts on the same RPC snapshot and flags a wider candidate', async () => {
+function guardSpec(fields = ['bot_paused', 'bot_used', 'epoch', 'fleet_paused', 'ledger', 'limits', 'new_recipient_blocked', 'recipient', 'recipient_blocked']) {
+  const entries = ['PaymentSnapshot', 'Limits', 'EpochState', 'RecipientState'].map(name => ({
+    type: 'scSpecEntryUdtStructV0', value: { name: Buffer.from(name), fields: (name === 'PaymentSnapshot' ? fields : ['value']).map(field => ({
+      name: Buffer.from(field), type: { toXDR: () => field }
+    })) }
+  }));
+  return { entries, getFunc: () => ({ inputs: [{ name: Buffer.from('snapshot'), type: { type: 'scSpecTypeUdt', udt: { name: Buffer.from('PaymentSnapshot') } } }] }) };
+}
+
+test('compares both contracts on the same RPC snapshot and flags a wider candidate', async (t) => {
+  const original = contract.Spec.fromWasm;
+  contract.Spec.fromWasm = () => guardSpec();
+  t.after(() => { contract.Spec.fromWasm = original; });
   const baseline = StrKey.encodeContract(Buffer.alloc(32, 1));
   const candidate = StrKey.encodeContract(Buffer.alloc(32, 2));
   const bot = Keypair.random().publicKey();
   const recipient = Keypair.random().publicKey();
-  const snapshot = { ledger: 100, epoch: { used: 20n } };
+  const snapshot = { ledger: 100, epoch: { used: 20n }, bot_used: 10n, new_recipient_blocked: false };
   const calls = [];
-  const server = { async queryContract(contract, method, args) {
+  const server = { async getContractWasmByContractId(id) { return Buffer.from(id); }, async queryContract(contract, method, args) {
     calls.push({ contract, method, args });
     if (method === 'get_snapshot') return { isReadCall: true, result: { isOk: () => true, unwrap: () => snapshot } };
     assert.equal(args.snapshot, snapshot);
@@ -35,8 +47,38 @@ test('compares both contracts on the same RPC snapshot and flags a wider candida
   assert.equal(calls[0].args.bot, bot);
   assert.equal(calls[2].contract, candidate);
   await assert.rejects(compare(server, baseline, candidate, { id: '2', bot, recipient, amount: '1e9' }), /Invalid request/);
-  await assert.rejects(compare({ queryContract: async () => ({ isReadCall: false, result: snapshot }) }, baseline, candidate,
+  await assert.rejects(compare({ ...server, queryContract: async () => ({ isReadCall: false, result: snapshot }) }, baseline, candidate,
     { id: '3', bot, recipient, amount: '1' }), /non-read-only/);
+});
+
+test('rejects legacy guard snapshot schemas', () => {
+  assert.doesNotThrow(() => snapshotSchema(guardSpec()));
+  assert.throws(() => snapshotSchema(guardSpec(['bot_paused', 'epoch', 'fleet_paused', 'ledger', 'limits', 'recipient', 'recipient_blocked'])), /Incompatible PaymentSnapshot/);
+});
+
+test('rejects incompatible nested types and executable drift', async (t) => {
+  const original = contract.Spec.fromWasm;
+  t.after(() => { contract.Spec.fromWasm = original; });
+  const baseline = StrKey.encodeContract(Buffer.alloc(32, 1));
+  const candidate = StrKey.encodeContract(Buffer.alloc(32, 2));
+  const request = { id: 'x', bot: Keypair.random().publicKey(), recipient: Keypair.random().publicKey(), amount: '1' };
+  const altered = guardSpec();
+  altered.entries.find(e => e.value.name.toString() === 'Limits').value.fields[0].type.toXDR = () => 'different';
+  contract.Spec.fromWasm = wasm => wasm.toString() === candidate ? altered : guardSpec();
+  let queried = false;
+  const server = { getContractWasmByContractId: async id => Buffer.from(id), queryContract: async () => { queried = true; } };
+  await assert.rejects(compare(server, baseline, candidate, request), /Incompatible snapshot schemas/);
+  assert.equal(queried, false);
+
+  contract.Spec.fromWasm = () => guardSpec();
+  let reads = 0;
+  const drift = {
+    async getContractWasmByContractId(id) { return Buffer.from(++reads > 2 ? id + '-changed' : id); },
+    async queryContract(_id, method) { return method === 'get_snapshot'
+      ? { isReadCall: true, result: { isOk: () => true, unwrap: () => ({ ledger: 1, bot_used: 0n, new_recipient_blocked: false }) } }
+      : { isReadCall: true, result: 0 }; }
+  };
+  await assert.rejects(compare(drift, baseline, candidate, request), /executable changed/);
 });
 
 test('compares deployed policy WASM to the verifier expected hash', async () => {

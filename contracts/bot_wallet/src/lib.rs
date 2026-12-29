@@ -314,6 +314,17 @@ mod test {
             .filter_by_contract(&observer_id)
             .events()
             .is_empty());
+        let second_observer_id = env.register(PolicyObserver, ());
+        let recovery_id = env.register(PolicyObserver, ());
+        manager.set_evidence_hashes(
+            &soroban_sdk::vec![
+                &env,
+                wasm_hash(&observer_id),
+                wasm_hash(&second_observer_id),
+                wasm_hash(&recovery_id)
+            ],
+            &sandbox_hash,
+        );
         manager.set_suite(&suite);
         manager.propose(&candidate_hash, &candidate, &360);
         let manager_cases = soroban_sdk::vec![
@@ -390,7 +401,6 @@ mod test {
             Err(Ok(ManagerError::WalletAlreadyRegistered))
         );
         manager.register_wallet(&second_wallet_id, &second_wallet_hash);
-        let second_observer_id = env.register(PolicyObserver, ());
         let second_observer = PolicyObserverClient::new(&env, &second_observer_id);
         manager.propose(&reads_hash, &reads, &360);
         env.ledger()
@@ -559,7 +569,6 @@ mod test {
         );
         env.ledger()
             .set_sequence_number(env.ledger().sequence() + 1);
-        let recovery_id = env.register(PolicyObserver, ());
         let recovery = PolicyObserverClient::new(&env, &recovery_id);
         recovery.begin_run(
             &verifier,
@@ -1831,15 +1840,32 @@ impl BotWalletContract {
 }
 
 #[cfg(test)]
-mod test {
+mod legacy_payment_tests {
     use super::*;
     use canary_guard::{GuardContract, GuardContractClient, Limits};
+    use canary_rulebook::RulebookContract;
+    use canary_upgrade_manager::{UpgradeManagerContract, UpgradeManagerContractClient};
     use soroban_sdk::{
         auth::{Context, ContractContext},
-        testutils::Address as _,
+        testutils::{Address as _, Ledger as _},
         token::{StellarAssetClient, TokenClient},
         Env,
     };
+
+    #[contract]
+    struct AllowPolicy;
+    #[contractimpl]
+    impl AllowPolicy {
+        pub fn allows(_env: Env, _bot: Address, _recipient: Address, _amount: i128) -> bool {
+            true
+        }
+    }
+    fn wasm_hash(address: &Address) -> BytesN<32> {
+        match address.executable().unwrap() {
+            soroban_sdk::Executable::Wasm(hash) => hash,
+            _ => panic!("not wasm"),
+        }
+    }
 
     fn limits(bot_cap: i128) -> Limits {
         Limits {
@@ -1873,7 +1899,15 @@ mod test {
 
         let wallet_id = env.register(BotWalletContract, ());
         let wallet_client = BotWalletContractClient::new(env, &wallet_id);
-        wallet_client.initialize(&owner, &guard_id, &token);
+        let policy = env.register(AllowPolicy, ());
+        let hash = wasm_hash(&policy);
+        let manager_id = env.register(UpgradeManagerContract, ());
+        let manager = UpgradeManagerContractClient::new(env, &manager_id);
+        manager.initialize(&owner, &owner, &Address::generate(env), &hash, &hash);
+        let rulebook = env.register(RulebookContract, ());
+        manager.bind_target(&rulebook, &policy);
+        wallet_client.initialize(&owner, &guard_id, &token, &rulebook);
+        manager.register_wallet(&wallet_id, &wasm_hash(&wallet_id));
         (wallet_id, token, guard_client, wallet_client)
     }
 
@@ -1923,7 +1957,13 @@ mod test {
         let wallet_tokens = StellarAssetClient::new(&env, &token);
         wallet_tokens.mint(&wallet, &100);
 
-        assert!(!wallet_client.send_payment(&recipient, &11));
+        let request = BytesN::from_array(&env, &[1; 32]);
+        wallet_client.register_request(&recipient, &11, &request);
+        env.ledger()
+            .set_sequence_number(env.ledger().sequence() + 1);
+        assert!(wallet_client
+            .try_send_payment(&recipient, &11, &request)
+            .is_err());
         assert_eq!(TokenClient::new(&env, &token).balance(&recipient), 0);
         assert_eq!(TokenClient::new(&env, &token).balance(&wallet), 100);
         assert_eq!(guard_client.get_epoch_state().used, 0);
@@ -1936,7 +1976,11 @@ mod test {
         let recipient = Address::generate(&env);
         StellarAssetClient::new(&env, &token).mint(&wallet, &100);
 
-        assert!(wallet_client.send_payment(&recipient, &15));
+        let request = BytesN::from_array(&env, &[2; 32]);
+        wallet_client.register_request(&recipient, &15, &request);
+        env.ledger()
+            .set_sequence_number(env.ledger().sequence() + 1);
+        wallet_client.send_payment(&recipient, &15, &request);
         assert_eq!(TokenClient::new(&env, &token).balance(&wallet), 85);
         assert_eq!(TokenClient::new(&env, &token).balance(&recipient), 15);
         let state = guard_client.get_epoch_state();

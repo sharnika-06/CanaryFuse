@@ -11,6 +11,7 @@ pub enum Error {
     Unauthorized = 1,
     InvalidAmount = 2,
     FleetBudgetExceeded = 3,
+    BotLimitExceeded = 4,
     RecipientLimitExceeded = 5,
     RecipientFleetLimitExceeded = 6,
     BotPaused = 7,
@@ -22,6 +23,7 @@ pub enum Error {
     RecipientBlocked = 13,
     NoPendingLimits = 14,
     TimelockNotElapsed = 15,
+    NewRecipientsBlocked = 16,
 }
 
 #[contracttype]
@@ -57,9 +59,11 @@ pub struct PaymentSnapshot {
     pub limits: Limits,
     pub epoch: EpochState,
     pub recipient: RecipientState,
+    pub bot_used: i128,
     pub fleet_paused: bool,
     pub bot_paused: bool,
     pub recipient_blocked: bool,
+    pub new_recipient_blocked: bool,
 }
 
 #[contracttype]
@@ -116,7 +120,24 @@ const MAX_BOT_CAP: i128 = 100_000_000;
 const MAX_RECIPIENT_CAP: i128 = 10_000_000;
 const MAX_RECIPIENT_FLEET_BUDGET: i128 = 100_000_000;
 const MAX_ALARM_LEDGERS: u32 = 360;
+const MAX_EPOCH_LEDGERS: u32 = 10_000;
+#[cfg(test)]
+const MAX_ALARM_DURATION_LEDGERS: u32 = MAX_ALARM_LEDGERS;
 const LIMIT_CHANGE_DELAY: u32 = 360;
+
+fn limits_are_valid(limits: &Limits) -> bool {
+    limits.fleet_budget > 0
+        && limits.bot_cap > 0
+        && limits.recipient_cap > 0
+        && limits.recipient_fleet_budget > 0
+        && limits.epoch_ledgers > 0
+        && limits.epoch_ledgers <= MAX_EPOCH_LEDGERS
+        && limits.warmup_ledgers > 0
+        && limits.fleet_budget <= MAX_FLEET_BUDGET
+        && limits.bot_cap <= MAX_BOT_CAP
+        && limits.recipient_cap <= MAX_RECIPIENT_CAP
+        && limits.recipient_fleet_budget <= MAX_RECIPIENT_FLEET_BUDGET
+}
 
 fn alarm_pause(env: &Env, duration: u32) -> Result<Pause, Error> {
     if duration == 0 || duration > MAX_ALARM_LEDGERS {
@@ -172,6 +193,14 @@ fn store_and_extend(env: &Env) {
 
 fn payment_snapshot(env: &Env, bot: Address, recipient: Address) -> Result<PaymentSnapshot, Error> {
     let now = env.ledger().sequence();
+    let epoch = epoch_state(env);
+    let bot_key = Key::BotUsed(bot.clone());
+    let bot_used = env
+        .storage()
+        .persistent()
+        .get::<Key, (u32, i128)>(&bot_key)
+        .filter(|(stored_epoch, _)| *stored_epoch == epoch.epoch)
+        .map_or(0, |(_, used)| used);
     let fleet_paused = env
         .storage()
         .instance()
@@ -206,6 +235,15 @@ fn payment_snapshot(env: &Env, bot: Address, recipient: Address) -> Result<Payme
                 .min(temporary.limits.recipient_fleet_budget);
         }
     }
+    let new_recipient_blocked = !env
+        .storage()
+        .persistent()
+        .has(&Key::Recipient(recipient.clone()))
+        && env
+            .storage()
+            .instance()
+            .get::<Key, Pause>(&Key::NewRecipientPause)
+            .is_some_and(|p| now < p.expires_at);
     let recipient_state = env
         .storage()
         .persistent()
@@ -217,11 +255,13 @@ fn payment_snapshot(env: &Env, bot: Address, recipient: Address) -> Result<Payme
     Ok(PaymentSnapshot {
         ledger: now,
         limits,
-        epoch: epoch_state(env),
+        epoch,
         recipient: recipient_state,
+        bot_used,
         fleet_paused,
         bot_paused,
         recipient_blocked,
+        new_recipient_blocked,
     })
 }
 
@@ -235,10 +275,13 @@ fn decide(snapshot: &PaymentSnapshot, amount: i128) -> Result<(), Error> {
     if snapshot.bot_paused {
         return Err(Error::BotPaused);
     }
+    if snapshot.new_recipient_blocked {
+        return Err(Error::NewRecipientsBlocked);
+    }
     if snapshot.recipient_blocked {
         return Err(Error::RecipientBlocked);
     }
-    if amount > snapshot.limits.bot_cap {
+    if snapshot.bot_used.saturating_add(amount) > snapshot.limits.bot_cap {
         return Err(Error::BotLimitExceeded);
     }
     if snapshot.epoch.used.saturating_add(amount) > snapshot.limits.fleet_budget {
@@ -271,11 +314,22 @@ fn evaluate_payment(
     if amount <= 0 {
         return Err(Error::InvalidAmount);
     }
-    let snapshot = payment_snapshot(env, bot, recipient.clone())?;
+    let snapshot = payment_snapshot(env, bot.clone(), recipient.clone())?;
     decide(&snapshot, amount)?;
     if !record {
         return Ok(());
     }
+    let bot_key = Key::BotUsed(bot.clone());
+    env.storage().persistent().set(
+        &bot_key,
+        &(
+            snapshot.epoch.epoch,
+            snapshot.bot_used.saturating_add(amount),
+        ),
+    );
+    env.storage()
+        .persistent()
+        .extend_ttl(&bot_key, 100_000, 100_000);
     let mut state = snapshot.epoch;
     let mut recipient_state = snapshot.recipient;
     let in_warmup =
@@ -286,6 +340,10 @@ fn evaluate_payment(
     }
     recipient_state.total = recipient_state.total.saturating_add(amount);
     env.storage().instance().set(&Key::Epoch, &state);
+    env.events().publish(
+        (symbol_short!("PAYMENT"), bot, recipient.clone()),
+        (amount, true),
+    );
     let recipient_key = Key::Recipient(recipient);
     env.storage()
         .persistent()
@@ -336,7 +394,7 @@ impl GuardContract {
         bot: Address,
         recipient: Address,
         amount: i128,
-    ) -> Result<bool, Error> {
+    ) -> Result<(), Error> {
         bot.require_auth();
         evaluate_payment(&env, bot, recipient, amount, true)
     }
@@ -387,6 +445,10 @@ impl GuardContract {
             Scope::Fleet => env.storage().instance().set(&Key::FleetPause, &pause),
             Scope::Bot => return Err(Error::InvalidScope),
         }
+        env.events().publish(
+            (symbol_short!("PAUSE"), symbol_short!("FLEET")),
+            (pause.expires_at, pause.cooldown_until),
+        );
         store_and_extend(&env);
         Ok(())
     }
@@ -399,11 +461,15 @@ impl GuardContract {
             .ok_or(Error::Unauthorized)?;
         alarm.require_auth();
         let pause = alarm_pause(&env, duration_ledgers)?;
-        let key = Key::BotPause(bot);
+        let key = Key::BotPause(bot.clone());
         env.storage().persistent().set(&key, &pause);
         env.storage()
             .persistent()
             .extend_ttl(&key, 100_000, 100_000);
+        env.events().publish(
+            (symbol_short!("PAUSE"), symbol_short!("BOT"), bot),
+            (pause.expires_at, pause.cooldown_until),
+        );
         store_and_extend(&env);
         Ok(())
     }
@@ -490,32 +556,6 @@ impl GuardContract {
         Ok(())
     }
 
-    pub fn tighten_bot(env: Env, bot: Address, duration_ledgers: u32) -> Result<(), Error> {
-        let alarm = env
-            .storage()
-            .instance()
-            .get::<Key, Address>(&Key::Alarm)
-            .ok_or(Error::Unauthorized)?;
-        alarm.require_auth();
-        validate_alarm_duration(duration_ledgers)?;
-        ensure_alarm_cooldown(&env)?;
-        let pause = new_alarm_pause(&env, duration_ledgers);
-        let key = Key::BotPause(bot.clone());
-        env.storage().persistent().set(&key, &pause);
-        env.storage()
-            .persistent()
-            .extend_ttl(&key, 100_000, 100_000);
-        env.storage()
-            .instance()
-            .set(&Key::AlarmCooldown, &pause.cooldown_until);
-        env.events().publish(
-            (symbol_short!("PAUSE"), symbol_short!("BOT"), bot.clone()),
-            (pause.expires_at, pause.cooldown_until),
-        );
-        store_and_extend(&env);
-        Ok(())
-    }
-
     pub fn block_new_recipients(env: Env, duration_ledgers: u32) -> Result<(), Error> {
         let alarm = env
             .storage()
@@ -523,9 +563,7 @@ impl GuardContract {
             .get::<Key, Address>(&Key::Alarm)
             .ok_or(Error::Unauthorized)?;
         alarm.require_auth();
-        validate_alarm_duration(duration_ledgers)?;
-        ensure_alarm_cooldown(&env)?;
-        let pause = new_alarm_pause(&env, duration_ledgers);
+        let pause = alarm_pause(&env, duration_ledgers)?;
         env.storage()
             .instance()
             .set(&Key::NewRecipientPause, &pause);
@@ -540,7 +578,7 @@ impl GuardContract {
         Ok(())
     }
 
-    pub fn loosen(env: Env) -> Result<(), Error> {
+    pub fn loosen(env: Env, scope: Scope) -> Result<(), Error> {
         let owner = env
             .storage()
             .instance()
@@ -551,6 +589,10 @@ impl GuardContract {
             Scope::Fleet => env.storage().instance().remove(&Key::FleetPause),
             Scope::Bot => return Err(Error::InvalidScope),
         }
+        env.events().publish(
+            (symbol_short!("LOOSEN"), symbol_short!("FLEET")),
+            symbol_short!("OK"),
+        );
         store_and_extend(&env);
         Ok(())
     }
@@ -646,6 +688,8 @@ impl GuardContract {
             return Err(Error::TimelockNotElapsed);
         }
         env.storage().instance().set(&Key::Limits, &pending.limits);
+        env.events()
+            .publish((symbol_short!("LIMITS"),), pending.limits);
         env.storage().instance().remove(&Key::PendingLimits);
         store_and_extend(&env);
         Ok(())
@@ -805,9 +849,33 @@ mod test {
         assert_eq!(client.get_limits(), limits());
 
         let mut valid = limits();
-        valid.epoch_ledgers = MAX_EPOCH_LEDGERS;
+        valid.fleet_budget = 400;
         client.set_limits(&valid);
+        assert_eq!(client.get_limits(), limits());
+        assert_eq!(
+            client.try_execute_limits(),
+            Err(Ok(Error::TimelockNotElapsed))
+        );
+        env.ledger().set_sequence_number(LIMIT_CHANGE_DELAY);
+        client.execute_limits();
         assert_eq!(client.get_limits(), valid);
+    }
+
+    #[test]
+    fn bot_budget_accumulates_and_resets_each_epoch() {
+        let env = Env::default();
+        let (_, _, _, bot, client) = setup(&env);
+        for _ in 0..10 {
+            let recipient = Address::generate(&env);
+            client.check_and_record(&bot, &recipient, &10);
+        }
+        let recipient = Address::generate(&env);
+        assert_eq!(
+            client.try_check_and_record(&bot, &recipient, &1),
+            Err(Ok(Error::BotLimitExceeded))
+        );
+        env.ledger().set_sequence_number(10);
+        client.check_and_record(&bot, &recipient, &1);
     }
 
     #[test]
@@ -816,7 +884,7 @@ mod test {
         let (_, _, _, bot, client) = setup(&env);
         let recipient = Address::generate(&env);
 
-        assert!(client.check_and_record(&bot, &recipient, &20));
+        client.check_and_record(&bot, &recipient, &20);
         assert_eq!(
             env.events().all(),
             soroban_sdk::vec![
@@ -850,46 +918,23 @@ mod test {
     }
 
     #[test]
-    fn per_bot_cap_breach_returns_denial_and_persists_pause() {
+    fn per_bot_cap_breach_returns_denial_without_persisting_pause() {
         let env = Env::default();
         let (contract_id, _, _, bot, client) = setup(&env);
         let recipient = Address::generate(&env);
-
         assert_eq!(
             client.try_check_and_record(&bot, &recipient, &101),
-            Ok(Ok(false))
+            Err(Ok(Error::BotLimitExceeded))
         );
+        assert_eq!(env.events().all(), soroban_sdk::vec![&env]);
         assert_eq!(
-            env.events().all(),
-            soroban_sdk::vec![
-                &env,
-                (
-                    contract_id.clone(),
-                    (symbol_short!("PAUSE"), symbol_short!("BOT"), bot.clone()).into_val(&env),
-                    (5u32, 10u32).into_val(&env)
-                ),
-                (
-                    contract_id.clone(),
-                    (symbol_short!("PAYMENT"), bot.clone(), recipient.clone()).into_val(&env),
-                    (101i128, false).into_val(&env)
-                )
-            ]
+            env.as_contract(&contract_id, || env
+                .storage()
+                .persistent()
+                .get::<Key, Pause>(&Key::BotPause(bot.clone()))),
+            None
         );
-        assert_eq!(
-            env.as_contract(&contract_id, || {
-                env.storage()
-                    .persistent()
-                    .get::<Key, Pause>(&Key::BotPause(bot.clone()))
-            }),
-            Some(Pause {
-                expires_at: 5,
-                cooldown_until: 10,
-            })
-        );
-        assert_eq!(
-            client.try_check_and_record(&bot, &recipient, &1),
-            Err(Ok(Error::BotPaused))
-        );
+        client.check_and_record(&bot, &recipient, &1);
     }
 
     #[test]
@@ -902,20 +947,23 @@ mod test {
         configured.recipient_cap = 1_000;
         configured.recipient_fleet_budget = 1_000;
         client.set_limits(&configured);
+        env.ledger().set_sequence_number(LIMIT_CHANGE_DELAY);
+        client.execute_limits();
 
-        assert!(client.check_and_record(&bot, &recipient, &60));
-        assert!(client.check_and_record(&bot, &recipient, &40));
+        client.check_and_record(&bot, &recipient, &60);
+        client.check_and_record(&bot, &recipient, &40);
         assert_eq!(
-            client.try_check_and_record(&bot, &recipient, &1),
+            client.try_check_and_record(&Address::generate(&env), &recipient, &1),
             Err(Ok(Error::FleetBudgetExceeded))
         );
 
-        env.ledger().set_sequence_number(configured.epoch_ledgers);
-        assert!(client.check_and_record(&bot, &recipient, &1));
+        env.ledger()
+            .set_sequence_number(LIMIT_CHANGE_DELAY + configured.epoch_ledgers);
+        client.check_and_record(&bot, &recipient, &1);
         assert_eq!(
             client.get_epoch_state(),
             EpochState {
-                epoch: 1,
+                epoch: (LIMIT_CHANGE_DELAY + configured.epoch_ledgers) / configured.epoch_ledgers,
                 used: 1,
                 recipient_used: 0,
             }
@@ -931,7 +979,7 @@ mod test {
         for index in 0..10 {
             let bot = Address::generate(&env);
             if index < 2 {
-                assert!(client.check_and_record(&bot, &recipient, &10));
+                client.check_and_record(&bot, &recipient, &10);
             } else {
                 assert_eq!(
                     client.try_check_and_record(&bot, &recipient, &10),
@@ -950,7 +998,7 @@ mod test {
         let recipient = Address::generate(&env);
 
         for _ in 0..5 {
-            assert!(client.check_and_record(&bot, &recipient, &4));
+            client.check_and_record(&bot, &recipient, &4);
         }
         assert_eq!(client.get_epoch_state().used, 20);
         assert_eq!(
@@ -966,12 +1014,12 @@ mod test {
 
         for _ in 0..10 {
             let recipient = Address::generate(&env);
-            assert!(client.check_and_record(&bot, &recipient, &10));
+            client.check_and_record(&bot, &recipient, &10);
         }
 
         let last_recipient = Address::generate(&env);
         assert_eq!(
-            client.try_check_and_record(&bot, &last_recipient, &1),
+            client.try_check_and_record(&Address::generate(&env), &last_recipient, &1),
             Err(Ok(Error::RecipientFleetLimitExceeded))
         );
         assert_eq!(client.get_epoch_state().recipient_used, 100);
@@ -982,7 +1030,7 @@ mod test {
         let env = Env::default();
         let (contract_id, _, _, bot, client) = setup(&env);
         let recipient = Address::generate(&env);
-        client.tighten(&2);
+        client.tighten(&Scope::Fleet, &2);
         assert_eq!(
             env.events().all(),
             soroban_sdk::vec![
@@ -1008,7 +1056,7 @@ mod test {
         );
         env.ledger().set_sequence_number(2);
         assert_eq!(client.get_fleet_pause(), None);
-        assert!(client.check_and_record(&bot, &recipient, &1));
+        client.check_and_record(&bot, &recipient, &1);
     }
 
     #[test]
@@ -1042,7 +1090,7 @@ mod test {
         );
         env.ledger().set_sequence_number(2);
         assert_eq!(client.get_bot_pause(&bot), None);
-        assert!(client.check_and_record(&bot, &recipient, &1));
+        client.check_and_record(&bot, &recipient, &1);
     }
 
     #[test]
@@ -1050,9 +1098,12 @@ mod test {
         let env = Env::default();
         let (contract_id, _, _, _, client) = setup(&env);
 
-        assert_eq!(client.try_tighten(&0), Err(Ok(Error::InvalidDuration)));
         assert_eq!(
-            client.try_tighten(&(MAX_ALARM_DURATION_LEDGERS + 1)),
+            client.try_tighten(&Scope::Fleet, &0),
+            Err(Ok(Error::InvalidDuration))
+        );
+        assert_eq!(
+            client.try_tighten(&Scope::Fleet, &(MAX_ALARM_DURATION_LEDGERS + 1)),
             Err(Ok(Error::InvalidDuration))
         );
         assert_eq!(
@@ -1063,7 +1114,7 @@ mod test {
             client.try_block_new_recipients(&(MAX_ALARM_DURATION_LEDGERS + 1)),
             Err(Ok(Error::InvalidDuration))
         );
-        client.tighten(&MAX_ALARM_DURATION_LEDGERS);
+        client.tighten(&Scope::Fleet, &MAX_ALARM_DURATION_LEDGERS);
         assert_eq!(
             env.as_contract(&contract_id, || {
                 env.storage().instance().get::<Key, Pause>(&Key::FleetPause)
@@ -1080,30 +1131,30 @@ mod test {
         let env = Env::default();
         let (_, _, _, bot, client) = setup(&env);
 
-        client.tighten(&2);
-        client.loosen();
+        client.tighten(&Scope::Fleet, &2);
+        client.loosen(&Scope::Fleet);
         assert_eq!(
             client.try_tighten_bot(&bot, &1),
-            Err(Ok(Error::CooldownActive))
+            Err(Ok(Error::AlarmCoolingDown))
         );
         env.ledger().set_sequence_number(3);
         assert_eq!(
             client.try_block_new_recipients(&1),
-            Err(Ok(Error::CooldownActive))
+            Err(Ok(Error::AlarmCoolingDown))
         );
         env.ledger().set_sequence_number(4);
         client.tighten_bot(&bot, &1);
     }
 
     #[test]
-    fn alarm_can_tighten_a_bot_during_an_automatic_pause() {
+    fn alarm_can_tighten_a_bot_after_a_rejected_payment() {
         let env = Env::default();
         let (contract_id, _, _, bot, client) = setup(&env);
         let recipient = Address::generate(&env);
 
         assert_eq!(
             client.try_check_and_record(&bot, &recipient, &101),
-            Ok(Ok(false))
+            Err(Ok(Error::BotLimitExceeded))
         );
         client.tighten_bot(&bot, &10);
         assert_eq!(
@@ -1125,7 +1176,7 @@ mod test {
         let (contract_id, _, _, bot, client) = setup(&env);
         let existing_recipient = Address::generate(&env);
         let new_recipient = Address::generate(&env);
-        assert!(client.check_and_record(&bot, &existing_recipient, &1));
+        client.check_and_record(&bot, &existing_recipient, &1);
 
         client.block_new_recipients(&2);
         assert_eq!(
@@ -1139,13 +1190,13 @@ mod test {
                 )
             ]
         );
-        assert!(client.check_and_record(&bot, &existing_recipient, &1));
+        client.check_and_record(&bot, &existing_recipient, &1);
         assert_eq!(
             client.try_check_and_record(&bot, &new_recipient, &1),
             Err(Ok(Error::NewRecipientsBlocked))
         );
         env.ledger().set_sequence_number(2);
-        assert!(client.check_and_record(&bot, &new_recipient, &1));
+        client.check_and_record(&bot, &new_recipient, &1);
     }
 
     #[test]
@@ -1171,8 +1222,8 @@ mod test {
             &contract_id,
             &alarm,
             "tighten",
-            (10u32,).into_val(&env),
-            |client: &GuardContractClient<'_>| client.tighten(&10)
+            (Scope::Fleet, 10u32).into_val(&env),
+            |client: &GuardContractClient<'_>| client.tighten(&Scope::Fleet, &10)
         );
         env.ledger().set_sequence_number(20);
         call_as!(
@@ -1198,8 +1249,8 @@ mod test {
             &contract_id,
             &alarm,
             "loosen",
-            ().into_val(&env),
-            |client: &GuardContractClient<'_>| client.try_loosen()
+            (Scope::Fleet,).into_val(&env),
+            |client: &GuardContractClient<'_>| client.try_loosen(&Scope::Fleet)
         )
         .is_err());
         assert!(call_as!(
@@ -1232,8 +1283,8 @@ mod test {
             &contract_id,
             &owner,
             "loosen",
-            ().into_val(&env),
-            |client: &GuardContractClient<'_>| client.loosen()
+            (Scope::Fleet,).into_val(&env),
+            |client: &GuardContractClient<'_>| client.loosen(&Scope::Fleet)
         );
         assert_eq!(
             env.events().all(),
@@ -1291,6 +1342,16 @@ mod test {
             "set_limits",
             (updated.clone(),).into_val(&env),
             |client: &GuardContractClient<'_>| client.set_limits(&updated)
+        );
+        assert_eq!(client.get_limits(), configured);
+        env.ledger().set_sequence_number(40 + LIMIT_CHANGE_DELAY);
+        call_as!(
+            &client,
+            &contract_id,
+            &owner,
+            "execute_limits",
+            ().into_val(&env),
+            |client: &GuardContractClient<'_>| client.execute_limits()
         );
         assert_eq!(
             env.events().all(),
