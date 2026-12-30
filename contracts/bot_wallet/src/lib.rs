@@ -1039,7 +1039,7 @@ mod test {
     }
 
     #[test]
-    fn upgrades_require_verifier_current_suite_and_delay_and_fail_closed() {
+    fn upgrades_require_verifier_current_suite_and_delay() {
         let env = Env::default();
         env.ledger().set_sequence_number(100);
         let owner = Address::generate(&env);
@@ -1146,7 +1146,13 @@ mod test {
         );
         assert!(manager.mock_all_auths().try_execute(&candidate).is_err());
         env.ledger().set_sequence_number(460);
-        assert!(manager.mock_all_auths().try_execute(&candidate).is_err());
+        assert_eq!(manager.mock_all_auths().execute(&candidate), candidate);
+        let router = RulebookContractClient::new(&env, &target);
+        assert_eq!(router.policy(), policy);
+        assert_eq!(
+            manager.mock_all_auths().try_execute(&candidate),
+            Err(Ok(ManagerError::UnknownProposal))
+        );
         assert_eq!(manager.get_last_known_good(), old);
         assert_eq!(
             manager.mock_all_auths().try_rollback(),
@@ -1183,16 +1189,18 @@ mod test {
                 invoke: &rollback_invoke,
             }])
             .attest_rollback(&target, &old_policy, &old, &suite, &antibody);
-        assert_eq!(
-            manager.mock_all_auths().try_rollback(),
-            Err(Ok(ManagerError::ExecutionUnavailable))
-        );
         let new_suite = BytesN::from_array(&env, &[4; 32]);
         manager.mock_all_auths().set_suite(&new_suite);
         assert_eq!(
             manager.mock_all_auths().try_rollback(),
             Err(Ok(ManagerError::RollbackNotAttested))
         );
+        assert_eq!(router.policy(), policy);
+        manager
+            .mock_all_auths()
+            .attest_rollback(&target, &old_policy, &old, &new_suite, &antibody);
+        assert_eq!(manager.mock_all_auths().rollback(), old);
+        assert_eq!(router.policy(), old_policy);
         assert!(manager
             .mock_all_auths()
             .try_attest(&candidate, &target, &policy, &suite, &antibody, &shadow)

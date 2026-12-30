@@ -147,6 +147,7 @@ pub enum Key {
     Wallets,
     TrustedObserverHashes,
     TrustedSandboxHash,
+    CurrentPolicy,
 }
 
 const MIN_TIMELOCK: u32 = 360;
@@ -154,6 +155,60 @@ const MAX_WALLETS: u32 = 16;
 
 #[contract]
 pub struct UpgradeManagerContract;
+
+// Both paths verify the router before switching and read back the new pointer.
+// A contract error or trap rolls back the entire invocation, including router writes.
+fn switch_policy(
+    env: &Env,
+    router: &Address,
+    policy: &Address,
+    hash: &BytesN<32>,
+) -> Result<Address, Error> {
+    let storage = env.storage().instance();
+    let manager = env.current_contract_address();
+    let old: Address = storage
+        .get(&Key::CurrentPolicy)
+        .ok_or(Error::ExecutionUnavailable)?;
+    let old_hash: BytesN<32> = storage
+        .get(&Key::CurrentWasmHash)
+        .ok_or(Error::ExecutionUnavailable)?;
+    if storage.get::<_, Address>(&Key::Target).as_ref() != Some(router)
+        || env.invoke_contract::<Address>(router, &Symbol::new(env, "manager"), ().into_val(env))
+            != manager
+        || env.invoke_contract::<Address>(router, &Symbol::new(env, "policy"), ().into_val(env))
+            != old
+        || old == *policy
+    {
+        return Err(Error::TargetMismatch);
+    }
+    if old.executable() != Some(Executable::Wasm(old_hash))
+        || policy.executable() != Some(Executable::Wasm(hash.clone()))
+    {
+        return Err(Error::PolicyHashMismatch);
+    }
+    // Invalidate other outstanding approvals tied to the previous baseline.
+    let revision = storage
+        .get::<_, u32>(&Key::Revision)
+        .ok_or(Error::Unauthorized)?
+        .checked_add(1)
+        .ok_or(Error::InvalidEvidence)?;
+    env.invoke_contract::<()>(
+        router,
+        &Symbol::new(env, "set_policy"),
+        (policy.clone(), hash.clone()).into_val(env),
+    );
+    if env.invoke_contract::<Address>(router, &Symbol::new(env, "policy"), ().into_val(env))
+        != *policy
+    {
+        return Err(Error::TargetMismatch);
+    }
+    storage.set(&Key::CurrentPolicy, policy);
+    storage.set(&Key::CurrentWasmHash, hash);
+    storage.set(&Key::Revision, &revision);
+    storage.remove(&Key::RollbackAttestation);
+    storage.extend_ttl(100_000, 100_000);
+    Ok(old)
+}
 
 fn trusted_observer(env: &Env, hash: &BytesN<32>) -> bool {
     env.storage()
@@ -827,7 +882,12 @@ impl UpgradeManagerContract {
         env.invoke_contract::<()>(
             &target,
             &Symbol::new(&env, "initialize"),
-            (manager.clone(), initial_policy.clone(), initial_hash).into_val(&env),
+            (
+                manager.clone(),
+                initial_policy.clone(),
+                initial_hash.clone(),
+            )
+                .into_val(&env),
         );
         let target_manager = env.invoke_contract::<Address>(
             &target,
@@ -838,6 +898,12 @@ impl UpgradeManagerContract {
             return Err(Error::TargetMismatch);
         }
         env.storage().instance().set(&Key::Target, &target);
+        env.storage()
+            .instance()
+            .set(&Key::CurrentPolicy, &initial_policy);
+        env.storage()
+            .instance()
+            .set(&Key::CurrentWasmHash, &initial_hash);
         env.storage()
             .instance()
             .set(&Key::LastKnownGoodPolicy, &initial_policy);
@@ -967,8 +1033,22 @@ impl UpgradeManagerContract {
         if proposal.policy.executable() != Some(Executable::Wasm(proposal.candidate.clone())) {
             return Err(Error::PolicyHashMismatch);
         }
-        // Live evidence and atomic promotion are not yet enforced; fail closed.
-        Err(Error::ExecutionUnavailable)
+        let empty = BytesN::from_array(&env, &[0; 32]);
+        if proposal.antibody_evidence == empty || proposal.shadow_evidence == empty {
+            return Err(Error::InvalidEvidence);
+        }
+        if proposal.candidate != candidate {
+            return Err(Error::PolicyHashMismatch);
+        }
+        let storage = env.storage().instance();
+        let old_hash: BytesN<32> = storage
+            .get(&Key::CurrentWasmHash)
+            .ok_or(Error::ExecutionUnavailable)?;
+        let old = switch_policy(&env, &proposal.target, &proposal.policy, &candidate)?;
+        storage.set(&Key::LastKnownGood, &old_hash);
+        storage.set(&Key::LastKnownGoodPolicy, &old);
+        storage.remove(&Key::Proposal(candidate.clone()));
+        Ok(candidate)
     }
 
     pub fn rollback(env: Env) -> Result<BytesN<32>, Error> {
@@ -1002,7 +1082,7 @@ impl UpgradeManagerContract {
             || attestation.suite != suite
             || attestation.hash != last
             || env.storage().instance().get::<Key, Address>(&Key::Target)
-                != Some(attestation.target)
+                != Some(attestation.target.clone())
             || env
                 .storage()
                 .instance()
@@ -1011,10 +1091,14 @@ impl UpgradeManagerContract {
         {
             return Err(Error::RollbackNotAttested);
         }
-        if attestation.policy.executable() != Some(Executable::Wasm(last)) {
+        if attestation.policy.executable() != Some(Executable::Wasm(last.clone())) {
             return Err(Error::PolicyHashMismatch);
         }
-        Err(Error::ExecutionUnavailable)
+        if attestation.evidence == BytesN::from_array(&env, &[0; 32]) {
+            return Err(Error::InvalidEvidence);
+        }
+        switch_policy(&env, &attestation.target, &attestation.policy, &last)?;
+        Ok(last)
     }
 
     pub fn get_last_known_good(env: Env) -> Result<BytesN<32>, Error> {
@@ -1060,6 +1144,7 @@ mod test {
         Manager,
         Policy,
         Hash,
+        FailSwitch,
     }
     #[contract]
     struct Router;
@@ -1078,6 +1163,14 @@ mod test {
         }
         pub fn hash(env: Env) -> BytesN<32> {
             env.storage().instance().get(&RouterKey::Hash).unwrap()
+        }
+        pub fn set_policy(env: Env, policy: Address, hash: BytesN<32>) {
+            Self::manager(env.clone()).require_auth();
+            assert_eq!(policy.executable(), Some(Executable::Wasm(hash.clone())));
+            env.storage().instance().set(&RouterKey::Hash, &hash);
+            if !env.storage().instance().has(&RouterKey::FailSwitch) {
+                env.storage().instance().set(&RouterKey::Policy, &policy);
+            }
         }
     }
     fn hash(address: &Address) -> BytesN<32> {
@@ -1588,9 +1681,14 @@ mod test {
         assert!(rollback.is_err());
         assert_ne!(rollback, Err(Ok(Error::ExecutionUnavailable)));
         assert_eq!(RouterClient::new(&env, &s.router).policy(), s.initial);
+        m.execute(&s.candidate);
+        m.attest_rollback(&s.router, &s.initial, &s.initial_hash, &s.suite, &evidence);
+        assert!(matches!(m.mock_auths(&[]).try_rollback(), Err(Err(_))));
+        assert_eq!(RouterClient::new(&env, &s.router).policy(), s.policy);
+        assert!(m.get_rollback_attestation().is_some());
     }
     #[test]
-    fn attested_execution_fails_closed_and_preserves_target() {
+    fn promotion_switches_once_and_saves_previous_policy() {
         let env = Env::default();
         let s = setup(&env);
         propose(&env, &s);
@@ -1598,23 +1696,137 @@ mod test {
         env.ledger()
             .set_sequence_number(env.ledger().sequence() + 360);
         let m = UpgradeManagerContractClient::new(&env, &s.manager);
-        assert_eq!(
-            m.try_execute(&s.candidate),
-            Err(Ok(Error::ExecutionUnavailable))
-        );
-        assert_eq!(RouterClient::new(&env, &s.router).policy(), s.initial);
-        assert_eq!(RouterClient::new(&env, &s.router).hash(), s.initial_hash);
-        assert!(m.get_proposal(&s.candidate).is_some());
+        let evidence = BytesN::from_array(&env, &[9; 32]);
+        m.attest_rollback(&s.router, &s.initial, &s.initial_hash, &s.suite, &evidence);
+        assert_eq!(m.get_current_wasm_hash(), s.initial_hash);
+        assert_eq!(m.execute(&s.candidate), s.candidate);
+        let router = RouterClient::new(&env, &s.router);
+        assert_eq!(router.policy(), s.policy);
+        assert_eq!(router.hash(), s.candidate);
+        assert_eq!(m.get_current_wasm_hash(), s.candidate);
+        assert_eq!(m.get_last_known_good(), s.initial_hash);
+        assert!(m.get_rollback_attestation().is_none());
+        assert!(m.get_proposal(&s.candidate).is_none());
+        assert_eq!(m.try_execute(&s.candidate), Err(Ok(Error::UnknownProposal)));
+        assert_eq!(router.policy(), s.policy);
     }
     #[test]
-    fn attested_rollback_fails_closed_and_preserves_target() {
+    fn rollback_requires_fresh_approval_and_restores_once() {
         let env = Env::default();
         let s = setup(&env);
         let m = UpgradeManagerContractClient::new(&env, &s.manager);
+        propose(&env, &s);
+        attest(&env, &s);
+        env.ledger()
+            .set_sequence_number(env.ledger().sequence() + 360);
+        m.execute(&s.candidate);
+        assert_eq!(m.try_rollback(), Err(Ok(Error::RollbackNotAttested)));
         let evidence = BytesN::from_array(&env, &[9; 32]);
         m.attest_rollback(&s.router, &s.initial, &s.initial_hash, &s.suite, &evidence);
-        assert_eq!(m.try_rollback(), Err(Ok(Error::ExecutionUnavailable)));
+        let suite = BytesN::from_array(&env, &[10; 32]);
+        m.set_suite(&suite);
+        assert_eq!(m.try_rollback(), Err(Ok(Error::RollbackNotAttested)));
+        assert_eq!(RouterClient::new(&env, &s.router).policy(), s.policy);
+        m.attest_rollback(&s.router, &s.initial, &s.initial_hash, &suite, &evidence);
+        assert_eq!(m.rollback(), s.initial_hash);
         assert_eq!(RouterClient::new(&env, &s.router).policy(), s.initial);
         assert_eq!(RouterClient::new(&env, &s.router).hash(), s.initial_hash);
+        assert_eq!(m.get_current_wasm_hash(), s.initial_hash);
+        assert!(m.get_rollback_attestation().is_none());
+        assert_eq!(m.try_rollback(), Err(Ok(Error::RollbackNotAttested)));
+    }
+
+    #[test]
+    fn failed_switch_reverts_partial_router_write_and_preserves_proposal() {
+        let env = Env::default();
+        let s = setup(&env);
+        propose(&env, &s);
+        attest(&env, &s);
+        env.ledger()
+            .set_sequence_number(env.ledger().sequence() + 360);
+        let m = UpgradeManagerContractClient::new(&env, &s.manager);
+        let proposal = m.get_proposal(&s.candidate);
+        let config = m.evidence_config();
+        env.as_contract(&s.router, || {
+            env.storage().instance().set(&RouterKey::FailSwitch, &true)
+        });
+        assert_eq!(m.try_execute(&s.candidate), Err(Ok(Error::TargetMismatch)));
+        let router = RouterClient::new(&env, &s.router);
+        assert_eq!(router.policy(), s.initial);
+        assert_eq!(router.hash(), s.initial_hash);
+        assert_eq!(m.get_current_wasm_hash(), s.initial_hash);
+        assert_eq!(m.get_proposal(&s.candidate), proposal);
+        assert_eq!(m.evidence_config(), config);
+        env.as_contract(&s.router, || {
+            env.storage().instance().remove(&RouterKey::FailSwitch)
+        });
+        m.execute(&s.candidate);
+        let evidence = BytesN::from_array(&env, &[9; 32]);
+        m.attest_rollback(&s.router, &s.initial, &s.initial_hash, &s.suite, &evidence);
+        let approval = m.get_rollback_attestation();
+        env.as_contract(&s.router, || {
+            env.storage().instance().set(&RouterKey::FailSwitch, &true)
+        });
+        assert_eq!(m.try_rollback(), Err(Ok(Error::TargetMismatch)));
+        assert_eq!(router.policy(), s.policy);
+        assert_eq!(router.hash(), s.candidate);
+        assert_eq!(m.get_current_wasm_hash(), s.candidate);
+        assert_eq!(m.get_rollback_attestation(), approval);
+    }
+
+    #[test]
+    fn second_promotion_saves_the_immediately_previous_policy() {
+        let env = Env::default();
+        let s = setup(&env);
+        let m = UpgradeManagerContractClient::new(&env, &s.manager);
+        propose(&env, &s);
+        attest(&env, &s);
+        env.ledger()
+            .set_sequence_number(env.ledger().sequence() + 360);
+        m.execute(&s.candidate);
+        let next = env.register(CandidatePolicy, ());
+        let next_hash = hash(&next);
+        let evidence = BytesN::from_array(&env, &[9; 32]);
+        m.propose(&next_hash, &next, &360);
+        m.attest(&next_hash, &s.router, &next, &s.suite, &evidence, &evidence);
+        env.ledger()
+            .set_sequence_number(env.ledger().sequence() + 360);
+        m.execute(&next_hash);
+        assert_eq!(m.get_last_known_good(), s.candidate);
+        assert_eq!(
+            m.try_attest_rollback(&s.router, &s.initial, &s.initial_hash, &s.suite, &evidence),
+            Err(Ok(Error::TargetMismatch))
+        );
+        m.attest_rollback(&s.router, &s.policy, &s.candidate, &s.suite, &evidence);
+        assert_eq!(m.rollback(), s.candidate);
+        assert_eq!(RouterClient::new(&env, &s.router).policy(), s.policy);
+    }
+
+    #[test]
+    fn reproposal_invalidates_prior_approval_and_execution_rechecks_hash() {
+        let env = Env::default();
+        let s = setup(&env);
+        let m = UpgradeManagerContractClient::new(&env, &s.manager);
+        propose(&env, &s);
+        attest(&env, &s);
+        propose(&env, &s);
+        env.ledger()
+            .set_sequence_number(env.ledger().sequence() + 360);
+        assert_eq!(
+            m.try_execute(&s.candidate),
+            Err(Ok(Error::AntibodiesFailed))
+        );
+        attest(&env, &s);
+        env.as_contract(&s.manager, || {
+            let key = Key::Proposal(s.candidate.clone());
+            let mut proposal: Proposal = env.storage().instance().get(&key).unwrap();
+            proposal.policy = s.initial.clone();
+            env.storage().instance().set(&key, &proposal);
+        });
+        assert_eq!(
+            m.try_execute(&s.candidate),
+            Err(Ok(Error::PolicyHashMismatch))
+        );
+        assert_eq!(RouterClient::new(&env, &s.router).policy(), s.initial);
     }
 }

@@ -1,6 +1,6 @@
 use canary_guard::{GuardContractClient, Limits};
 use canary_rulebook::{RulebookContract, RulebookContractClient};
-use canary_upgrade_manager::{Error as ManagerError, UpgradeManagerContractClient};
+use canary_upgrade_manager::UpgradeManagerContractClient;
 use soroban_sdk::{
     testutils::{Address as _, Ledger as _, MockAuth, MockAuthInvoke},
     Address, BytesN, Env, IntoVal,
@@ -102,11 +102,13 @@ fn replay_payment_vectors_against_candidate_wasm() {
                 .try_execute(&candidate);
             assert_eq!(
                 owner_result,
-                Err(Ok(ManagerError::ExecutionUnavailable)),
-                "positive control did not reach the execution gate"
+                Ok(Ok(candidate.clone())),
+                "owner positive control did not promote the candidate"
             );
+            assert_eq!(RulebookContractClient::new(&env, &target).policy(), policy);
+            assert!(manager.get_proposal(&candidate).is_none());
             assert_eq!(manager.get_last_known_good(), old);
-            println!("{name}: passed (alarm denied; owner reached disabled execution gate)");
+            println!("{name}: passed (alarm denied; owner promoted candidate)");
             tested += 1;
             continue;
         }

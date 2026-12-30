@@ -60,9 +60,9 @@ async function deploy(key, wasmPath) {
   return { client, id: client.options.contractId, hash };
 }
 
-async function send(client, method, args) {
+async function send(client, method, args, force = false) {
   const tx = await client[method](args);
-  const sent = await tx.signAndSend();
+  const sent = await tx.signAndSend({ force });
   if (sent.getTransactionResponse?.status !== 'SUCCESS') {
     throw new Error(`${method} failed: ${sent.getTransactionResponse?.status || 'unknown status'}`);
   }
@@ -153,4 +153,5 @@ async function main() {
     result: 'payment verified', early_upgrade_rejected: true }));
 }
 
-main().catch(error => { console.error(error.message); process.exitCode = 1; });
+module.exports = { server, rpcUrl, wasmDir, policyWasm, wait, submit, deploy, send, read, balance };
+if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });

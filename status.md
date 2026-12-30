@@ -2,6 +2,31 @@
 
 This project is a prototype and is not ready to safeguard real funds.
 
+## Atomic policy switching
+
+- The manager now records the active policy at binding. Promotion switches the rulebook and saves the previous policy and hash. Rollback requires a fresh verifier attestation for the current suite revision. Both switches advance the revision and consume any rollback approval. Earlier manager deployments require fresh binding.
+- `cargo fmt --all -- --check` passed. `cargo test --workspace --locked --offline` passed 50 tests with two ignored. Both ignored WASM replays passed when explicitly run with the fresh guard and manager builds. The shadow replay used the same guard for both sides and three sample requests. All 12 shadow JavaScript tests passed.
+- Stellar CLI 30.1.0 built all five contract WASMs. The manager build has SHA-256 `3ca245bbcc5d713747987c83904ff3a82543848761c28a2c3855c3ccbf382d99`.
+- The demo trusts the verifier's signed approvals. Automatic proof of evidence contents, complete attempt coverage and synchronized state for stateful policies remain future work.
+
+### Disposable Stellar testnet run
+
+The manager `CBLHRRCB4XDXNOIEX4CQ442SG5LL3DE5COCU4T62N55QJIXNYNPPGFWP` accepted a proposal at ledger 6521030 with execution allowed from ledger 6521390. The script checked the router pointer, proposal consumption, rollback approval consumption, request consumption, both balances and guard usage. The candidate allowed 10 stroops and rejected 11 in simulation. The same 11-stroop request succeeded after rollback.
+
+| Confirmed operation | Ledger | Transaction hash |
+| --- | ---: | --- |
+| propose | 6521030 | `a9353a455228c18b69883bbc3b9f6d444ded3734b90f769ea8dca3ff2df1f24f` |
+| record_next | 6521394 | `0eabedd9937f00c86be6f07899a5e08578235ddb62c559d093e362f352c12393` |
+| check_evidence_now | 6521395 | `f0868f606c72457605cf9040c3b77647ba333d0c16462415a14aa37708ffc31b` |
+| attest | 6521396 | `071ef08aaea5b62948cb9050c4f0140bbf0b19fabe43af2b5864575b63be92cf` |
+| execute | 6521397 | `7b213d973ef8c928fae63a8550443cb3ae3d25e4914eb0a1f25208dfd344644b` |
+| send_payment | 6521399 | `2f07579672dc62be11ae4523f56929299787ec4798d1be469755db2f9b579fe6` |
+| set_suite | 6521404 | `8a5e40c0d5f4f84a191727d018ab0d91ba938403bde9b10078fe5cee16ca766f` |
+| assert_suite | 6521405 | `fae0e6f38f58f417651eef83756bd41578672c708af0b436b249f2f7897c716d` |
+| attest_rollback | 6521406 | `8f0efbb7d0cdfe1821bda7603bbb9c1e9ef17a08e054becd6a8a5bfb8b434e34` |
+| rollback | 6521407 | `bd4122a8e8287ad828950515c11ab7deda2282672493b585d6153e32d1792ac3` |
+| send_payment | 6521409 | `ec336ac1b701a7ba6472d3e2b8b98a3b985dd3deab1fed2ba4eee98397a097b5` |
+
 ## Receipt regression check
 
 - Added a regression check that changes the router manager after an observation and verifies the receipt becomes unavailable, then is available again when the original manager is restored. `cargo test -p canary_policy_observer --locked --offline` passed all four tests. This validates receipt freshness only; observation remains optional and promotion and rollback remain disabled. No new testnet test was performed.

@@ -10,6 +10,9 @@ crate-type = ["cdylib"]
 [dependencies]
 soroban-sdk = "=30.1.0"
 
+[features]
+stricter = []
+
 [workspace]
 
 [profile.release]

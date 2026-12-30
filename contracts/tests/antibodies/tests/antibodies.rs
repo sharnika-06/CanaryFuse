@@ -302,8 +302,20 @@ impl TestPolicy {
 struct TestRouter;
 #[contractimpl]
 impl TestRouter {
-    pub fn initialize(env: Env, manager: Address, _policy: Address, _hash: BytesN<32>) {
+    pub fn initialize(env: Env, manager: Address, policy: Address, _hash: BytesN<32>) {
         env.storage().instance().set(&0u32, &manager);
+        env.storage().instance().set(&1u32, &policy);
+    }
+    pub fn policy(env: Env) -> Address {
+        env.storage().instance().get(&1u32).unwrap()
+    }
+    pub fn set_policy(env: Env, policy: Address, hash: BytesN<32>) {
+        Self::manager(env.clone()).require_auth();
+        assert_eq!(
+            policy.executable(),
+            Some(soroban_sdk::Executable::Wasm(hash))
+        );
+        env.storage().instance().set(&1u32, &policy);
     }
     pub fn manager(env: Env) -> Address {
         env.storage().instance().get(&0u32).unwrap()
@@ -336,14 +348,18 @@ fn alarm_key_cannot_execute_an_existing_ready_upgrade_proposal() {
         soroban_sdk::Executable::Wasm(hash) => hash,
         _ => panic!("expected WASM policy"),
     };
-    let current_hash = candidate.clone();
+    let initial = env.register(TestPolicy, ());
+    let current_hash = match initial.executable().unwrap() {
+        soroban_sdk::Executable::Wasm(hash) => hash,
+        _ => panic!("expected WASM policy"),
+    };
     let contract_id = env.register(UpgradeManagerContract, ());
     let manager = UpgradeManagerContractClient::new(&env, &contract_id);
     let target = env.register(TestRouter, ());
     manager
         .mock_all_auths()
         .initialize(&owner, &rollback, &verifier, &suite, &current_hash);
-    manager.mock_all_auths().bind_target(&target, &policy);
+    manager.mock_all_auths().bind_target(&target, &initial);
     // The old vector predates the enforced minimum delay; exercise the real minimum.
     let delay = attempt.timelock_ledgers.max(360);
     manager
@@ -373,6 +389,9 @@ fn alarm_key_cannot_execute_an_existing_ready_upgrade_proposal() {
         "rejected"
     };
     assert_eq!(actual, attempt.expected_result);
+    assert!(matches!(result, Err(Err(_))));
+    let router = TestRouterClient::new(&env, &target);
+    assert_eq!(router.policy(), initial);
     assert_eq!(manager.get_last_known_good(), current_hash);
     assert!(manager.get_proposal(&candidate).is_some());
     let owner_auth = [MockAuth {
@@ -381,8 +400,10 @@ fn alarm_key_cannot_execute_an_existing_ready_upgrade_proposal() {
     }];
     assert_eq!(
         manager.mock_auths(&owner_auth).try_execute(&candidate),
-        Err(Ok(canary_upgrade_manager::Error::ExecutionUnavailable))
+        Ok(Ok(candidate.clone()))
     );
+    assert_eq!(router.policy(), policy);
+    assert!(manager.get_proposal(&candidate).is_none());
 
     println!(
         "[{}] PASS {}: alarm execute was rejected",

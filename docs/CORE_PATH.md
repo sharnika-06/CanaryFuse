@@ -18,8 +18,8 @@ below is not part of the demo path.
    unsafe, allow-all `ChangedPolicy` fixture is only used to check
    executable-change rejection. Neither fixture is a production policy.
 5. **Upgrade Manager** (`contracts/upgrade_manager/`): is included as the
-   demo's fail-closed upgrade boundary. Promotion and rollback are disabled;
-   the dashboard's unauthorized upgrade attempt is expected to be rejected.
+   demo's upgrade boundary. The manager supports authorized policy switching
+   and rollback. The dashboard's unauthorized upgrade attempt must be rejected.
 6. **Antibody vectors** (`antibodies/`) and their contract test harness:
    replay the payment cases and the unauthorized upgrade attempt. The
    deliberately vulnerable `PerPaymentVulnerableGuard` negative control is
@@ -29,10 +29,8 @@ below is not part of the demo path.
 ## Conditional promotion-only components
 
 `contracts/policy_observer/` and its reverting sandbox are not on the current
-demo path. The manager's promotion operations remain disabled, and observer or
-sandbox results are not accepted as promotion evidence. Include these
-components in a future promotion path only after promotion actually consumes
-their verified results atomically.
+demo path. The disposable upgrade script uses the observer and sandbox for
+separate verifier checks. The manager trusts the verifier's attestation.
 
 ## Explicitly out of scope
 

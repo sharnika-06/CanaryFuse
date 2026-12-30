@@ -9,6 +9,7 @@ pub struct TestnetPolicy;
 #[contractimpl]
 impl TestnetPolicy {
     pub fn allows(_env: Env, _bot: Address, _recipient: Address, amount: i128) -> bool {
-        amount > 0 && amount <= 50
+        let cap = if cfg!(feature = "stricter") { 10 } else { 50 };
+        amount > 0 && amount <= cap
     }
 }
