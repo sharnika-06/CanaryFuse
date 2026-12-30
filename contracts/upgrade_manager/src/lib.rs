@@ -2,8 +2,8 @@
 
 use soroban_sdk::xdr::ToXdr;
 use soroban_sdk::{
-    contract, contracterror, contractimpl, contracttype, Address, BytesN, Env, Executable, IntoVal,
-    Symbol, Vec,
+    contract, contracterror, contractevent, contractimpl, contracttype, Address, BytesN, Env,
+    Executable, IntoVal, Symbol, Vec,
 };
 
 #[contracterror]
@@ -58,6 +58,25 @@ pub struct AntibodyCase {
     pub recipient: Address,
     pub amount: i128,
     pub expected: bool,
+}
+
+// This records a policy-case check, not a complete antibody attestation or upgrade approval.
+#[contractevent(topics = ["canary", "policycases"])]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PolicyCasesChecked {
+    pub verifier: Address,
+    pub target: Address,
+    pub policy: Address,
+    pub candidate: BytesN<32>,
+    pub suite: BytesN<32>,
+    pub revision: u32,
+    pub proposed_at: u32,
+    pub proposal_generation: u64,
+    pub observer: Address,
+    pub observer_hash: BytesN<32>,
+    pub sandbox: Address,
+    pub sandbox_hash: BytesN<32>,
+    pub cases: u32,
 }
 
 // Contract value returned by the pinned policy observer.
@@ -119,6 +138,7 @@ pub enum Key {
     CurrentWasmHash,
     LastKnownGood,
     Proposal(BytesN<32>),
+    ProposalGeneration(BytesN<32>),
     Verifier,
     Suite,
     Revision,
@@ -388,7 +408,13 @@ impl UpgradeManagerContract {
             .instance()
             .get::<Key, Proposal>(&Key::Proposal(candidate.clone()))
             .ok_or(Error::UnknownProposal)?;
-        if observer.executable() != Some(Executable::Wasm(observer_hash))
+        let generation_key = Key::ProposalGeneration(candidate.clone());
+        let proposal_generation = env
+            .storage()
+            .instance()
+            .get::<Key, u64>(&generation_key)
+            .ok_or(Error::InvalidEvidence)?;
+        if observer.executable() != Some(Executable::Wasm(observer_hash.clone()))
             || proposal.policy.executable() != Some(Executable::Wasm(candidate.clone()))
         {
             return Err(Error::InvalidEvidence);
@@ -413,19 +439,51 @@ impl UpgradeManagerContract {
         if actual_suite != suite {
             return Err(Error::InvalidEvidence);
         }
+        let case_count = cases.len();
         env.invoke_contract::<()>(
             &observer,
             &Symbol::new(&env, "assert_suite"),
             (
-                sandbox,
-                sandbox_hash,
-                proposal.policy,
-                candidate,
-                suite,
+                sandbox.clone(),
+                sandbox_hash.clone(),
+                proposal.policy.clone(),
+                candidate.clone(),
+                suite.clone(),
                 cases,
             )
                 .into_val(&env),
         );
+        // External observer code may re-enter; never publish evidence for a
+        // proposal or verifier configuration that changed during the call.
+        if env.storage().instance().get::<Key, u64>(&generation_key) != Some(proposal_generation)
+            || env
+                .storage()
+                .instance()
+                .get::<Key, Proposal>(&Key::Proposal(candidate.clone()))
+                != Some(proposal.clone())
+            || env.storage().instance().get::<Key, u32>(&Key::Revision) != Some(revision)
+            || observer.executable() != Some(Executable::Wasm(observer_hash.clone()))
+            || sandbox.executable() != Some(Executable::Wasm(sandbox_hash.clone()))
+            || proposal.policy.executable() != Some(Executable::Wasm(candidate.clone()))
+        {
+            return Err(Error::InvalidEvidence);
+        }
+        PolicyCasesChecked {
+            verifier,
+            target: proposal.target,
+            policy: proposal.policy,
+            candidate,
+            suite,
+            revision,
+            proposed_at: proposal.proposed_at,
+            proposal_generation,
+            observer,
+            observer_hash,
+            sandbox,
+            sandbox_hash,
+            cases: case_count,
+        }
+        .publish(&env);
         Ok(())
     }
 
@@ -627,6 +685,15 @@ impl UpgradeManagerContract {
                 cutoff,
             });
         }
+        let generation_key = Key::ProposalGeneration(candidate.clone());
+        let generation = env
+            .storage()
+            .instance()
+            .get::<Key, u64>(&generation_key)
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or(Error::InvalidEvidence)?;
+        env.storage().instance().set(&generation_key, &generation);
         env.storage().instance().set(
             &Key::Proposal(candidate.clone()),
             &Proposal {
@@ -706,6 +773,36 @@ impl UpgradeManagerContract {
 
     pub fn get_proposal(env: Env, candidate: BytesN<32>) -> Option<Proposal> {
         env.storage().instance().get(&Key::Proposal(candidate))
+    }
+
+    // Current values let evidence consumers reject proposals invalidated by configuration changes.
+    pub fn evidence_config(env: Env) -> Result<(BytesN<32>, u32), Error> {
+        let suite = env
+            .storage()
+            .instance()
+            .get(&Key::Suite)
+            .ok_or(Error::Unauthorized)?;
+        let revision = env
+            .storage()
+            .instance()
+            .get(&Key::Revision)
+            .ok_or(Error::Unauthorized)?;
+        Ok((suite, revision))
+    }
+
+    // Monotonically identifies successive proposals for the same candidate,
+    // including proposals created in the same ledger.
+    pub fn get_proposal_generation(env: Env, candidate: BytesN<32>) -> Option<u64> {
+        if !env
+            .storage()
+            .instance()
+            .has(&Key::Proposal(candidate.clone()))
+        {
+            return None;
+        }
+        env.storage()
+            .instance()
+            .get(&Key::ProposalGeneration(candidate))
     }
 
     pub fn bind_target(env: Env, target: Address, initial_policy: Address) -> Result<(), Error> {
@@ -938,7 +1035,8 @@ impl UpgradeManagerContract {
 #[cfg(test)]
 mod test {
     use super::*;
-    use soroban_sdk::testutils::{Address as _, Ledger as _};
+    use soroban_sdk::events::Event as _;
+    use soroban_sdk::testutils::{Address as _, Events as _, Ledger as _};
 
     #[contract]
     struct InitialPolicy;
@@ -1098,6 +1196,77 @@ mod test {
     }
 
     #[test]
+    fn same_ledger_reproposal_has_distinct_policy_check_evidence() {
+        let env = Env::default();
+        let s = setup(&env);
+        let manager = UpgradeManagerContractClient::new(&env, &s.manager);
+        let observer = env.register(TestObserver, ());
+        let sandbox = env.register(TestSandbox, ());
+        let cases = soroban_sdk::vec![
+            &env,
+            AntibodyCase {
+                bot: Address::generate(&env),
+                recipient: Address::generate(&env),
+                amount: 1,
+                expected: true,
+            }
+        ];
+        let suite: BytesN<32> = env.crypto().sha256(&cases.clone().to_xdr(&env)).into();
+        manager.set_suite(&suite);
+        let (configured_suite, revision_before_hashes) = manager.evidence_config();
+        assert_eq!(configured_suite, suite);
+        manager.set_evidence_hashes(&soroban_sdk::vec![&env, hash(&observer)], &hash(&sandbox));
+        assert_eq!(
+            manager.evidence_config(),
+            (suite.clone(), revision_before_hashes + 1)
+        );
+        assert_eq!(manager.get_proposal_generation(&s.candidate), None);
+
+        for generation in 1..=2u64 {
+            propose(&env, &s);
+            assert_eq!(
+                manager.get_proposal_generation(&s.candidate),
+                Some(generation)
+            );
+            let proposal = manager.get_proposal(&s.candidate).unwrap();
+            manager.check_antibodies(
+                &s.candidate,
+                &observer,
+                &hash(&observer),
+                &sandbox,
+                &hash(&sandbox),
+                &cases,
+            );
+            let event = PolicyCasesChecked {
+                verifier: s.verifier.clone(),
+                target: s.router.clone(),
+                policy: s.policy.clone(),
+                candidate: s.candidate.clone(),
+                suite: suite.clone(),
+                revision: proposal.revision,
+                proposed_at: proposal.proposed_at,
+                proposal_generation: generation,
+                observer: observer.clone(),
+                observer_hash: hash(&observer),
+                sandbox: sandbox.clone(),
+                sandbox_hash: hash(&sandbox),
+                cases: 1,
+            };
+            assert!(env
+                .events()
+                .all()
+                .filter_by_contract(&s.manager)
+                .events()
+                .contains(&event.to_xdr(&env, &s.manager)));
+        }
+        assert_eq!(
+            manager.try_propose(&s.candidate, &s.policy, &0),
+            Err(Ok(Error::InvalidTimelock))
+        );
+        assert_eq!(manager.get_proposal_generation(&s.candidate), Some(2));
+    }
+
+    #[test]
     fn combined_check_requires_both_policy_and_current_roster_coverage() {
         let env = Env::default();
         let s = setup(&env);
@@ -1232,6 +1401,13 @@ mod test {
             .instance()
             .get::<_, bool>(&Symbol::new(&env, "called"))
             .unwrap_or(false)));
+        assert!(env
+            .events()
+            .all()
+            .filter_by_contract(&s.manager)
+            .events()
+            .is_empty());
+        let proposal_revision = manager.get_proposal(&s.candidate).unwrap().revision;
         assert_eq!(
             manager.check_evidence_now(
                 &s.candidate,
@@ -1244,6 +1420,27 @@ mod test {
             ),
             1
         );
+        let checked = PolicyCasesChecked {
+            verifier: s.verifier.clone(),
+            target: s.router.clone(),
+            policy: s.policy.clone(),
+            candidate: s.candidate.clone(),
+            suite: suite.clone(),
+            revision: proposal_revision,
+            proposed_at,
+            proposal_generation: 1,
+            observer: observer.clone(),
+            observer_hash: hash(&observer),
+            sandbox: sandbox.clone(),
+            sandbox_hash: hash(&sandbox),
+            cases: 1,
+        };
+        assert!(env
+            .events()
+            .all()
+            .filter_by_contract(&s.manager)
+            .events()
+            .contains(&checked.to_xdr(&env, &s.manager)));
         assert!(env.as_contract(&observer, || env
             .storage()
             .instance()
@@ -1267,6 +1464,13 @@ mod test {
             ),
             Err(Ok(Error::InvalidCoverage))
         );
+        // A later coverage failure rolls back the policy-check event with the invocation.
+        assert!(env
+            .events()
+            .all()
+            .filter_by_contract(&s.manager)
+            .events()
+            .is_empty());
         let wrong_hash = BytesN::from_array(&env, &[99; 32]);
         assert_eq!(
             manager.try_check_evidence_now(

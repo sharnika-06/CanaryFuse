@@ -159,6 +159,90 @@ mod test {
     }
 
     #[test]
+    fn proposal_bound_observation_receipt_expires_with_suite_and_reproposal() {
+        let env = Env::default();
+        env.mock_all_auths();
+        env.ledger().set_sequence_number(100);
+        let owner = Address::generate(&env);
+        let verifier = Address::generate(&env);
+        let baseline = env.register(StatefulPolicy, ());
+        let candidate = env.register(StatefulPolicy, ());
+        let candidate_hash = wasm_hash(&candidate);
+        let baseline_hash = wasm_hash(&baseline);
+        let manager_id = env.register(UpgradeManagerContract, ());
+        let manager = UpgradeManagerContractClient::new(&env, &manager_id);
+        manager.initialize(&owner, &owner, &verifier, &baseline_hash, &baseline_hash);
+        let router = env.register(RulebookContract, ());
+        manager.bind_target(&router, &baseline);
+        let wallet_id = env.register(BotWalletContract, ());
+        let wallet = BotWalletContractClient::new(&env, &wallet_id);
+        wallet.initialize(&owner, &owner, &owner, &router);
+        manager.register_wallet(&wallet_id, &wasm_hash(&wallet_id));
+        let observer_id = env.register(PolicyObserver, ());
+        let sandbox_id = env.register(PolicyObserver, ());
+        let observer = PolicyObserverClient::new(&env, &observer_id);
+        manager.set_evidence_hashes(
+            &soroban_sdk::vec![&env, wasm_hash(&observer_id)],
+            &wasm_hash(&sandbox_id),
+        );
+        manager.propose(&candidate_hash, &candidate, &360);
+        let generation = manager.get_proposal_generation(&candidate_hash).unwrap();
+        assert_eq!(generation, 1);
+        env.ledger().set_sequence_number(101);
+        observer.begin_run(
+            &verifier,
+            &sandbox_id,
+            &wasm_hash(&sandbox_id),
+            &wallet_id,
+            &wasm_hash(&wallet_id),
+            &router,
+            &wasm_hash(&router),
+            &candidate,
+            &candidate_hash,
+        );
+        observer.bind_proposal(&manager_id, &wasm_hash(&manager_id), &generation);
+        let request_id = BytesN::from_array(&env, &[61; 32]);
+        let recipient = Address::generate(&env);
+        wallet.register_request(&recipient, &5, &request_id);
+        assert!(observer.get_receipt(&1).is_none());
+        env.ledger().set_sequence_number(102);
+        assert_eq!(observer.record_next(), (true, true));
+        let receipt = observer.get_receipt(&1).unwrap();
+        assert_eq!(receipt.binding.manager, manager_id);
+        assert_eq!(receipt.binding.generation, generation);
+        assert_eq!(receipt.wallet, wallet_id);
+        assert_eq!(receipt.sequence, 1);
+        assert_eq!(receipt.request.request_id, request_id);
+        assert_eq!(receipt.request.request.recipient, recipient);
+        assert_eq!(receipt.request.request.amount, 5);
+        assert!(!receipt.request.request.consumed);
+        assert_eq!(receipt.candidate_hash, candidate_hash);
+        assert!(receipt.baseline_allow && receipt.candidate_allow);
+
+        // A closed request must not retain an actionable receipt. A second
+        // pending request can still be observed in sequence.
+        wallet.cancel_request(&request_id);
+        assert!(observer.get_receipt(&1).is_none());
+        let second_id = BytesN::from_array(&env, &[62; 32]);
+        wallet.register_request(&recipient, &5, &second_id);
+        env.ledger().set_sequence_number(103);
+        assert_eq!(observer.record_next(), (true, true));
+        assert_eq!(
+            observer.get_receipt(&2).unwrap().request.request_id,
+            second_id
+        );
+
+        // A suite revision invalidates old receipts even while the proposal
+        // and indexed request remain present.
+        manager.set_suite(&BytesN::from_array(&env, &[42; 32]));
+        assert!(observer.get_receipt(&2).is_none());
+        wallet.retire_through(&2);
+        manager.propose(&candidate_hash, &candidate, &360);
+        assert_eq!(manager.get_proposal_generation(&candidate_hash), Some(2));
+        assert!(observer.get_receipt(&2).is_none());
+    }
+
+    #[test]
     fn isolated_shadow_comparison_rolls_back_both_policies_and_rejects_spoofed_errors() {
         let env = Env::default();
         env.mock_all_auths();
@@ -1283,6 +1367,53 @@ mod test {
     }
 
     #[test]
+    fn registration_rejects_reuse_when_reverse_index_survives() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let owner = Address::generate(&env);
+        let recipient = Address::generate(&env);
+        let wallet_id = env.register(BotWalletContract, ());
+        let wallet = BotWalletContractClient::new(&env, &wallet_id);
+        wallet.initialize(&owner, &owner, &owner, &owner);
+        let request_id = BytesN::from_array(&env, &[23; 32]);
+        wallet.register_request(&recipient, &5, &request_id);
+        let request = wallet.get_request(&request_id).unwrap();
+        // Model a separately missing/archived request while its reverse index
+        // remains. Re-registering would otherwise overwrite the reverse index
+        // while the old forward entry still points at the same identifier.
+        env.as_contract(&wallet_id, || {
+            env.storage()
+                .persistent()
+                .remove(&Key::Request(request_id.clone()));
+        });
+        assert_eq!(
+            wallet.try_register_request(&recipient, &5, &request_id),
+            Err(Ok(Error::RequestAlreadyRegistered))
+        );
+        assert_eq!(wallet.request_count(), 1);
+        assert_eq!(wallet.request_at(&1), Some(request_id.clone()));
+        env.as_contract(&wallet_id, || {
+            env.storage()
+                .persistent()
+                .set(&Key::Request(request_id.clone()), &request);
+        });
+        wallet.cancel_request(&request_id);
+        env.as_contract(&wallet_id, || {
+            env.storage()
+                .persistent()
+                .remove(&Key::Request(request_id.clone()));
+            env.storage()
+                .persistent()
+                .remove(&Key::RequestIndex(request_id.clone()));
+        });
+        assert_eq!(
+            wallet.try_register_request(&recipient, &5, &request_id),
+            Err(Ok(Error::RequestAlreadyRegistered))
+        );
+        assert_eq!(wallet.request_count(), 1);
+    }
+
+    #[test]
     fn registration_requires_wallet_owner_authorization() {
         let env = Env::default();
         let owner = Address::generate(&env);
@@ -1534,6 +1665,35 @@ mod test {
             wallet.try_send_payment(&recipient, &39, &request_id),
             Err(Ok(Error::RequestNotRegistered))
         );
+        // The request index and reverse index can archive independently. A
+        // payment must never succeed unless the sequential feed can identify
+        // this exact request through the same index.
+        env.as_contract(&wallet_id, || {
+            env.storage().persistent().remove(&Key::RequestAt(1));
+        });
+        assert_eq!(
+            wallet.try_send_payment(&recipient, &40, &request_id),
+            Err(Ok(Error::RequestNotRegistered))
+        );
+        assert_eq!(guard.get_epoch_state().used, 0);
+        assert_eq!(token.balance(&recipient), 0);
+        assert!(!wallet.get_request(&request_id).unwrap().consumed);
+        env.as_contract(&wallet_id, || {
+            env.storage()
+                .persistent()
+                .set(&Key::RequestAt(1), &BytesN::from_array(&env, &[99; 32]));
+        });
+        assert_eq!(
+            wallet.try_send_payment(&recipient, &40, &request_id),
+            Err(Ok(Error::RequestNotRegistered))
+        );
+        assert_eq!(guard.get_epoch_state().used, 0);
+        assert_eq!(token.balance(&recipient), 0);
+        env.as_contract(&wallet_id, || {
+            env.storage()
+                .persistent()
+                .set(&Key::RequestAt(1), &request_id);
+        });
         wallet.send_payment(&recipient, &40, &request_id);
         let event = PaymentExecuted {
             request_id: request_id.clone(),
@@ -1643,7 +1803,16 @@ impl BotWalletContract {
             .ok_or(Error::Unauthorized)?;
         owner.require_auth();
         let key = Key::Request(request_id.clone());
-        if env.storage().persistent().has(&key) {
+        if env.storage().persistent().has(&key)
+            || env
+                .storage()
+                .persistent()
+                .has(&Key::RequestIndex(request_id.clone()))
+            || env
+                .storage()
+                .persistent()
+                .has(&Key::Cancelled(request_id.clone()))
+        {
             return Err(Error::RequestAlreadyRegistered);
         }
         let count = env
@@ -1790,6 +1959,11 @@ impl BotWalletContract {
             .get::<Key, u64>(&Key::RequestIndex(request_id.clone()))
             .ok_or(Error::RequestNotRegistered)?;
         if sequence <= Self::retired_through(env.clone()) {
+            return Err(Error::RequestNotRegistered);
+        }
+        // A request can be paid only while its forward and reverse indices
+        // agree. These persistent entries can be archived independently.
+        if Self::request_at(env.clone(), sequence) != Some(request_id.clone()) {
             return Err(Error::RequestNotRegistered);
         }
         let key = Key::Request(request_id.clone());

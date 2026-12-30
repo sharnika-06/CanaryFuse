@@ -2,6 +2,44 @@
 
 This project is a prototype and is not ready to safeguard real funds.
 
+## Receipt regression check
+
+- Added a regression check that changes the router manager after an observation and verifies the receipt becomes unavailable, then is available again when the original manager is restored. `cargo test -p canary_policy_observer --locked --offline` passed all four tests. This validates receipt freshness only; observation remains optional and promotion and rollback remain disabled. No new testnet test was performed.
+
+## Latest receipt binding check
+
+- Proposal-bound observer receipts now require the pinned router's `manager()` to equal the bound manager, in addition to the manager and router executable checks. A regression test rejects an unrelated manager. This is an optional receipt, not mandatory payment coverage.
+- `cargo test --workspace --locked --offline` passed 47 tests, with two existing WASM replay tests ignored. All 12 shadow tests passed. The updated observer WASM built successfully (SHA-256 `4d3f87232b0efd1847fd61daad7047a08775be5bb4b5c46668ad2a007244db91`).
+- Disposable testnet observer `CDBLDHIXUS5BANYORHSZ6GJSVSEQ4M2IQYNKV3JETZ3AVVLLX7YWVTPK` confirmed allowed and denied policy assertions and rejected an incorrect assertion. This does not verify receipt binding on testnet, complete antibodies, or upgrades. Promotion and rollback remain disabled.
+
+## Testnet policy assertion retry
+
+- Stellar testnet RPC returned healthy. The earlier `fetch failed` did not establish that the RPC was down; its cause remains unknown. The first retry then exposed an SDK read-call classification error in the smoke script; using `force: true` corrected it.
+- Disposable observer `CCRM35WJIWWPBB3GB77ZSEUIWY46MT4AWTDZ5D5SC4AKG3OS2LBFGF6I` confirmed allowed and denied test policy assertions and rejected an incorrect assertion on testnet. This checks policy cases only, not the complete antibody suite, request coverage, promotion or rollback.
+
+## Latest receipt and verification work
+
+- Added optional proposal-bound observer receipts for exact indexed requests, with manager executable, generation, suite/revision, cutoff and freshness checks. Local integration tests use the actual wallet, router, manager, observer and sandbox and check invalidation after configuration changes and re-proposal. Receipts are not yet enforced before payment and do not prove unsubmitted or rolled-back attempts.
+- Wallet payment now verifies its forward and reverse request indexes agree; registration rejects reuse when a reverse index or cancellation marker survives. Full uniqueness after all entries expire remains unresolved. Contract ABI and hashes changed; redeployment and re-pinning are required.
+- `cargo test --workspace --locked --offline` passed 47 tests with two existing WASM replay tests ignored; formatting and 12 shadow JS tests passed. A disposable testnet policy-assertion attempt failed with `fetch failed`; an earlier interrupted session had no recoverable result. No new testnet assertion or upgrade success is claimed.
+- Full guard/manager antibody verification, mandatory trusted admission, candidate-state synchronization and atomic promotion/rollback remain unfinished. Both upgrade operations remain disabled.
+
+## Latest proposal and observation work
+
+- Disposable testnet manager `CBMSHR4U3XWLNQPVR27MITM42FOGKO7EHZAFXM2FYVZM5ED4YNSX6ZCB` accepted a proposal bound to the existing fixture policy after a confirmed 10-stroop guarded payment and wallet cutoff; simulation of early execution rejected with `TimelockNotElapsed`. This checks only the early gate, not antibody evidence, mature execution, promotion or rollback. The script originally mishandled the SDK error as success, then was corrected and rerun successfully; no upgrade transaction was submitted.
+- The observer rechecks the wallet's router and the baseline, candidate and sandbox executables immediately before advancing a run. Adversarial tests cover router and baseline changes and transaction rollback. The updated observer executable needs redeployment and re-pinning. This remains a point-in-time check, not proof of complete coverage or synchronized candidate state.
+- Each successful manager proposal increments a per-candidate generation, including same-ledger re-proposals. Policy-case check events carry the generation; proposal, revision and executable identities are rechecked after the external observer invocation. Existing proposals without a generation must be re-proposed. These are policy-only checks, not full antibody verification.
+- `cargo test --workspace --locked --offline` passed 44 tests; two existing candidate-WASM replay tests were ignored. Formatting and 12 shadow JavaScript tests passed. Updated manager and observer WASMs built successfully.
+- Payment execution still does not require a proposal-bound observer receipt. Attempts that never commit or roll back cannot be proven absent on-chain; a trusted admission boundary is needed. The manager still accepts verifier-supplied evidence digests, full guard/manager antibody execution remains unverified, and promotion and rollback remain disabled.
+
+## Latest payment and evidence work
+
+- A disposable testnet payment passed through the current guard, rulebook, capped test policy and registered wallet. On the final run, guard `CD4JDTFHAZRZA5CPPCQI7CFRPEB7SY2XN7HVP5C7UIYJDGGRYQLJVF7I` and wallet `CAJ7UBHRWYNDV6YWX3HMU7N33YBCAIEVU7JRKY6ONLVXSHPIHEDZ5RIW` transferred 10 native-token units after a separately confirmed registration and later ledger. Transaction status, request consumption, wallet/recipient balances and guard usage were checked. Accounts and contracts are disposable; owner keys were not retained. This is not a test of upgrades or complete evidence.
+- `scripts/testnet-payment-smoke.cjs` and `scripts/testnet-policy/` provide a repeatable disposable testnet fixture; the capped fixture policy is not for production. The older `scripts/deploy_testnet.sh` uses outdated interfaces and must not be used unchanged.
+- The observer now compares the exact previously verified indexed request against the run's pinned baseline, and rechecks the request and retirement cutoff before advancing. An adversarial changing-wallet test covers rejection. This is an intra-invocation consistency safeguard, not proof of unsubmitted or rolled-back attempts or synchronized candidate state.
+- Successful manager policy-case checks emit a proposal-bound `PolicyCasesChecked` event. It is an auditable point-in-time policy check, not full guard/manager antibody verification or a promotion gate. Promotion and rollback remain disabled.
+- `cargo test --workspace --locked --offline` passed 42 tests with two pre-existing candidate-WASM replay tests ignored; workspace and fixture formatting, 12 shadow JavaScript tests and smoke-script syntax passed. Updated observer and manager WASMs built successfully. Full on-chain antibody verification, complete authenticated coverage and the full upgrade/rollback testnet path remain unfinished.
+
 ## Latest coverage and antibody work
 
 - The policy observer now rejects `record_next` with `RunCutoffChanged` when the pinned wallet's retirement cutoff differs from the run cutoff, without advancing the run. Integration tests exercise stale runs, a fresh post-cutoff run, regression and late-request handling. This changes the observer WASM hash and error interface; owners must trust the new hash and start new runs after deployment.
