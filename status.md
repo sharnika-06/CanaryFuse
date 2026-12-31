@@ -2,6 +2,10 @@
 
 This project is a prototype and is not ready to safeguard real funds.
 
+## CI lint repair
+
+- CI failed at Clippy because Soroban-generated contract methods exceed Clippy's argument threshold under `-D warnings`. Scoped allowances preserve the existing contract ABI and event topics; `map_or` calls were simplified. Local Clippy and formatting passed, along with 50 Rust tests (2 ignored) and 12 shadow tests. GitHub Actions has not yet run this fix.
+
 ## Atomic policy switching
 
 - The manager now records the active policy at binding. Promotion switches the rulebook and saves the previous policy and hash. Rollback requires a fresh verifier attestation for the current suite revision. Both switches advance the revision and consume any rollback approval. Earlier manager deployments require fresh binding.

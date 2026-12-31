@@ -1,4 +1,6 @@
 #![no_std]
+// Soroban generates client methods from the existing multi-argument contract ABI.
+#![allow(clippy::too_many_arguments)]
 
 use soroban_sdk::xdr::ToXdr;
 use soroban_sdk::{

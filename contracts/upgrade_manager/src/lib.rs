@@ -1,4 +1,6 @@
 #![no_std]
+// Soroban generates client methods from the existing multi-argument contract ABI.
+#![allow(clippy::too_many_arguments)]
 
 use soroban_sdk::xdr::ToXdr;
 use soroban_sdk::{
@@ -214,9 +216,7 @@ fn trusted_observer(env: &Env, hash: &BytesN<32>) -> bool {
     env.storage()
         .instance()
         .get::<Key, Vec<BytesN<32>>>(&Key::TrustedObserverHashes)
-        .map_or(false, |hashes| {
-            hashes.iter().any(|trusted| trusted == *hash)
-        })
+        .is_some_and(|hashes| hashes.iter().any(|trusted| trusted == *hash))
 }
 
 fn check_coverage_inner(

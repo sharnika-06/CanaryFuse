@@ -1,4 +1,6 @@
 #![no_std]
+// Preserve existing event topics and payloads while migrating from the deprecated SDK API.
+#![allow(deprecated)]
 
 use soroban_sdk::{
     contract, contracterror, contractimpl, contracttype, symbol_short, Address, Env,
@@ -205,17 +207,17 @@ fn payment_snapshot(env: &Env, bot: Address, recipient: Address) -> Result<Payme
         .storage()
         .instance()
         .get::<Key, Pause>(&Key::FleetPause)
-        .map_or(false, |p| now < p.expires_at);
+        .is_some_and(|p| now < p.expires_at);
     let bot_paused = env
         .storage()
         .persistent()
         .get::<Key, Pause>(&Key::BotPause(bot))
-        .map_or(false, |p| now < p.expires_at);
+        .is_some_and(|p| now < p.expires_at);
     let recipient_blocked = env
         .storage()
         .persistent()
         .get::<Key, Pause>(&Key::BlockedRecipient(recipient.clone()))
-        .map_or(false, |p| now < p.expires_at);
+        .is_some_and(|p| now < p.expires_at);
     let mut limits = env
         .storage()
         .instance()
