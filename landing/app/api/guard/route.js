@@ -12,8 +12,11 @@ export async function GET(request) {
       server.queryContract(guard, 'get_limits', {}),
       server.queryContract(guard, 'get_epoch_state', {}),
     ]);
-    if (!limits.isReadCall || !epoch.isReadCall || !limits.result || !epoch.result) throw new Error('Invalid contract response');
-    const data = JSON.parse(JSON.stringify({ guard, network: 'Stellar testnet', limits: limits.result, epoch: epoch.result },
+    if (!limits.result || !epoch.result) throw new Error('Invalid contract response');
+    // queryContract only simulates: an archived entry can give a writable footprint
+    // when the RPC includes restoration, even though no transaction was sent.
+    const simulatedWrites = !limits.isReadCall || !epoch.isReadCall;
+    const data = JSON.parse(JSON.stringify({ guard, network: 'Stellar testnet', limits: limits.result, epoch: epoch.result, simulatedWrites },
       (_, value) => typeof value === 'bigint' ? value.toString() : value));
     return Response.json(data, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) {

@@ -1780,6 +1780,17 @@ pub struct BotWalletContract;
 
 #[contractimpl]
 impl BotWalletContract {
+    #[cfg(feature = "atomic-init")]
+    pub fn __constructor(
+        env: Env,
+        owner: Address,
+        guard: Address,
+        asset: Address,
+        rulebook: Address,
+    ) {
+        Self::initialize(env, owner, guard, asset, rulebook);
+    }
+
     pub fn initialize(env: Env, owner: Address, guard: Address, asset: Address, rulebook: Address) {
         if env.storage().instance().has(&Key::Owner) {
             panic!("already initialized");

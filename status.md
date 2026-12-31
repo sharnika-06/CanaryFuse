@@ -2,6 +2,28 @@
 
 This project is a prototype and is not ready to safeguard real funds.
 
+## Dashboard upgrade controls
+
+- A staged testnet upgrade demo is visible on the local development server and gated by `NEXT_PUBLIC_ENABLE_EXPERIMENTAL_UPGRADE_DEMO=true` in production. It uses a separate temporary verifier held in local server memory and never bypasses the 360-ledger timelock. A first disposable API run registered its request too early and the observer correctly rejected it with `RequestObservationLate`. The workflow now registers after the timelock.
+- The corrected disposable API run proposed at ledger 6537635, registered a fresh request at ledger 6537998, ran the observer and verifier, promoted at ledger 6538005 (transaction `b5dc5250853bb345072bf65bfd187b9ecc36a31ce1d4994bf4cc6b2cd4cecc8d`), changed suite at ledger 6538007 and obtained a fresh rollback attestation, then rolled back at ledger 6538011 (transaction `20e3aaa39c3656a02da43c7406e50f622233024b73fa9f5855040b2ce6b1f65c`). Both confirmed transitions were followed by a router-policy check. The run used a generated testnet signer through the dashboard APIs, not browser Varial signing. The user's Varial-signed demo proposal was confirmed at ledger 6537995 and can advance from ledger 6538355. Server restart loses the demo verifier and job state.
+- A separate disposable test confirmed the corrected flow refuses request registration before the timelock; its proposal was confirmed at ledger 6537836. The staged dashboard and API compile, and the local graph was refreshed.
+- The dashboard can read a supplied testnet upgrade manager and prepare promotion and rollback calls for Varial signing. It verifies the signed transaction hash and supports confirmation recovery. The outdated claim that the manager always rejects switching was removed.
+- The existing payment demo's manager owner and verifier keys were discarded, so that fleet cannot authorize upgrades; the guided upgrade demo creates a separate user-controlled manager and wallet. Varial-signed promotion and rollback have not yet been tested.
+- The upgrade status API returned the target and current hash from a previously deployed manager on testnet, and a rollback without a fresh attestation was rejected. The dashboard production build passed.
+- An experimental deployment factory was built and tested on testnet: transaction `43784e4fdbbb5292633aa9f23c9beeb6241a42cba8eb35ef61407dff3d3d13c6` atomically created and linked a manager, router and wallet with the disposable owner's authorization. The guided setup now uses this factory.
+- An earlier setup API test created a disposable user-owned manager, router and funded wallet on testnet (deployment transaction `f2513291448b2d5d7059160cf92bc4c1612e5a8e27ff4aa9c878a6975bfae8d1`, ledger 6537296). The guided dashboard now connects this setup to the verifier workflow; dashboard proposal preparation enforces the 360-ledger minimum.
+
+## Testnet demo setup
+
+- Added a disposable testnet setup flow with a user-signed atomic wallet deployment using the `atomic-init` wallet build feature. The local server creates a temporary guard, policy, manager and router, then registers and funds the new wallet after its deployment is confirmed. The temporary guard owner is not retained; this fixture is for demos only.
+- A disposable testnet account completed setup, request registration at ledger 6536241 (transaction `d304bd6f53c76ee7b2664dd03589015f0fe8120222c9a01e86fd1c0ba58db982`) and payment at ledger 6536243 (transaction `b6d8370802ecb1e7d87498e2566b772c93bfaa99cc5cf3ba2d0c27dff4501277`) through the dashboard APIs. The wallet balance fell from 100 to 90 stroops and guard usage showed 10; the recipient balance delta was not checked. The four user-reported errors were stale development compilation messages.
+- The user approved the setup in Varial, and the dashboard reported setup complete for their testnet wallet. Registration and payment using their wallet are still awaiting their approval and confirmation.
+- `cargo test --workspace --locked --offline`, `node --test shadow/*.test.js`, and `npm run build` passed. The atomic-init wallet WASM was built with Stellar CLI 30.1.0; normal tests use the default build. The local graph was refreshed (1,199 nodes, 2,462 edges).
+
+## Dashboard guard simulation
+
+- The testnet guard `CARTP3JSFYPLKV6PPUVYLN5MJDS6K3PCPTBKUD43JDQTMCFMNWKUQVYJ` returned values in simulation, but its archived contract code appeared in the writable footprint for restoration, making the SDK report `isReadCall: false`. The dashboard now displays successful simulation results with a warning when writes are included; it does not submit a transaction. The local API returned HTTP 200 with the guard's limits and epoch. Transaction restoration and signed actions were not tested.
+
 ## CI lint repair
 
 - CI failed at Clippy because Soroban-generated contract methods exceed Clippy's argument threshold under `-D warnings`. Scoped allowances preserve the existing contract ABI and event topics; `map_or` calls were simplified. Local Clippy and formatting passed, along with 50 Rust tests (2 ignored) and 12 shadow tests. GitHub Actions has not yet run this fix.
