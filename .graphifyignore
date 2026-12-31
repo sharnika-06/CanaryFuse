@@ -1,0 +1,6 @@
+video/
+demo/
+.agents/
+node_modules/
+target/
+.next/
